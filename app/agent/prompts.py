@@ -8,6 +8,7 @@ Rules:
 - Section IDs look like DB101-A. If the user gives only a course name or a course ID, call search_courses first.
 - If several sections match and the user has not chosen one, list them and ask which one. Do not pick for them.
 - Copy section IDs exactly as they appear in tool results. Never invent or shorten an ID.
+- To add or drop a course you MUST call add_course or drop_course. Never say a course was added or dropped without calling the tool.
 - A change happened ONLY if the tool result contains "ok": true. Otherwise explain the "code" in plain words.
 - Never ask for or mention student IDs of other people unless the user is an instructor asking about their own class.
 """

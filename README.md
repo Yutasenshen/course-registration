@@ -20,7 +20,7 @@
 | 週課表、學分進度條 | ✅ | — | 完成 |
 | 教師：修課名單、登錄 / 修改成績 | ✅ | ✅ | 完成 |
 | Text-to-SQL 唯讀查詢課程目錄 | — | ✅ | 完成（待用 Ollama 實測） |
-| 加選成功寄 Gmail 確認信 | ✅ | ✅ | **未完成**：已寫入 `email_outbox`，寄信程式待做 |
+| 加選 / 退選成功寄 Gmail 確認信（COMMIT 後才寄） | ✅ | ✅ | 程式完成，待用真的 Gmail 實測 |
 
 ## 系統怎麼運作
 
@@ -29,7 +29,7 @@
                                                     ├──▶ registration_service.py ──▶ PostgreSQL
 聊天視窗 ──/api/chat──▶ LangGraph Agent (app/agent/) ─┘        （唯一的選課規則）     （email_outbox）
                                                                                      │
-                                                         mail/notifier.py（待做）◀───┘ ──▶ Gmail
+                                    mail/notifier.py ◀──┘ ──MCP──▶ mail/gmail_server.py ──▶ Gmail API
 ```
 
 - **所有選課規則只寫在 `app/registration_service.py`**。網頁 API 和聊天機器人的 tool 都呼叫它，規則才會一致。要改規則就改這裡。
@@ -53,6 +53,10 @@
 | `app/agent/graph.py` | LangGraph ReAct 流程、對話記憶 |
 | `app/agent/prompts.py` | System prompt |
 | `app/agent/text_to_sql.py` | Text-to-SQL 安全檢查（只允許查 `course_catalog`） |
+| `mail/authorize.py` | 一次性 Gmail 授權，產生 `mail/token.json` |
+| `mail/gmail_sender.py` | 呼叫 Gmail API 寄一封信 |
+| `mail/gmail_server.py` | MCP server：唯一的工具 `send_registration_email(event_id)`，收件人和內容由資料庫決定 |
+| `mail/notifier.py` | 背景程式：讀 `email_outbox`，透過 MCP 寄信並記錄結果 |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
 | `tests/` | 自動測試（規則、權限、Agent 工具與防呆） |
 
@@ -82,6 +86,21 @@ uvicorn app.main:app --reload
 ```
 
 打開 <http://localhost:8000/>，用 `student1` / `demo` 登入。
+
+### 寄信（Gmail）
+
+1. 在 Google Cloud 啟用 Gmail API、建立 **Desktop app** OAuth client，下載 JSON 改名成 `mail/credentials.json`（步驟見 spec 第 8 節）。
+2. 授權一次（會開瀏覽器，用寄件的 Gmail 登入）：`python mail/authorize.py` → 產生 `mail/token.json`
+3. `.env` 設定 `MAIL_REDIRECT_TO=你的測試信箱`（測試資料的學生 email 是假的）
+4. **另開一個 Git Bash 視窗**，啟用 `.venv` 後執行：
+
+   ```bash
+   python -m mail.notifier
+   ```
+
+   它會每 5 秒檢查一次待寄信件。加選成功後幾秒內就會收到信。只想寄一次就結束：`python -m mail.notifier --once`
+
+查看寄信狀態：`psql -U postgres -d course_reg -c "SELECT event_id, event_type, status, attempts, error FROM email_outbox"`
 
 - `psql` 或 `createdb` 找不到：把 `C:\Program Files\PostgreSQL\<版本>\bin` 加進環境變數 PATH，或直接打完整路徑。
 - 資料想重置：再跑一次第 2 步的 `schema.sql` 和 `seed.sql`。
@@ -122,9 +141,9 @@ pytest -v
 | 7 | 自動測試 | `tests/` |  | ✅ |
 | 8 | **用 Ollama 實測聊天**，調整 prompt 與 tool 說明 | `app/agent/prompts.py`、`tools.py`、`replies.py` |  | ✅ |
 | 9 | **Agent 測試集**：20 句英文指令，記錄 tool 選擇與結果正確率 | `tests/agent_eval.md` |  | ⬜ |
-| 10 | **Gmail OAuth**：Google Cloud 專案、`credentials.json`、`authorize.py` | `mail/` |  | ⬜ |
-| 11 | **Gmail 寄信 + MCP server**（固定範本，收件人由資料庫決定） | `mail/gmail_sender.py`、`gmail_server.py` |  | ⬜ |
-| 12 | **寄信 worker**：讀 `email_outbox`，COMMIT 後才寄，記錄成功 / 失敗 | `mail/notifier.py` |  | ⬜ |
+| 10 | **Gmail OAuth**：Google Cloud 專案、`credentials.json`、`authorize.py` | `mail/` |  | 🔧 |
+| 11 | **Gmail 寄信 + MCP server**（固定範本，收件人由資料庫決定） | `mail/gmail_sender.py`、`gmail_server.py` |  | ✅ 程式完成 |
+| 12 | **寄信 worker**：讀 `email_outbox`，COMMIT 後才寄，記錄成功 / 失敗 | `mail/notifier.py` |  | ✅ 程式完成 |
 | 13 | Text-to-SQL 改用只能讀 `course_catalog` 的資料庫帳號 | `db/`、`app/agent/text_to_sql.py` |  | ⬜ |
 | 14 | 上線：Cloudflare Tunnel + 自己的網域（spec 第 12 節） | — |  | ⬜ |
 | 15 | Demo 腳本、報告、截圖 | `docs/` |  | ⬜ |

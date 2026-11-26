@@ -30,9 +30,34 @@ def test_invented_ids_are_sent_back_once():
     assert len(checks) == 1 and "SE201-A" in checks[0].content and "STAT201-B" in checks[0].content
 
 
-def test_check_runs_only_once_per_turn():
+def test_second_failure_gives_fixed_no_change_reply():
     msgs = run("hi", [AIMessage(content="Try XX999-A"), AIMessage(content="Try XX999-B")], user_id=902)
-    assert msgs[-1].content == "Try XX999-B"          # no endless loop
+    assert msgs[-1].content == graph.NO_CHANGE_REPLY  # never shows a wrong answer, no endless loop
+
+
+def test_claimed_add_without_tool_call_is_sent_back():
+    """The bug seen with Llama 3.2 3B: 'You have added Web Programming' with no add_course call."""
+    msgs = run("Add Web Programming", [
+        AIMessage(content="You have added Web Programming (WEB110-A) to your course schedule."),
+        add_call("WEB110-A"),                                  # after the check, the model calls the tool
+    ], user_id=906)
+    assert msgs[-1].content.startswith("Registration confirmed: WEB110-A Web Programming")
+    assert any(isinstance(m, HumanMessage) and m.name == graph.CHECK_NAME and "NOTHING changed" in m.content
+               for m in msgs)
+
+
+def test_repeated_false_claim_is_replaced():
+    lie = "Web Programming has been added to your schedule."
+    msgs = run("Add Web Programming", [AIMessage(content=lie), AIMessage(content=lie)], user_id=907)
+    assert msgs[-1].content == graph.NO_CHANGE_REPLY
+
+
+def test_claim_detection():
+    assert graph.CLAIM_RE.search("You have added Web Programming (WEB110-A)")
+    assert graph.CLAIM_RE.search("DB101-A has been dropped.")
+    assert graph.CLAIM_RE.search("I added DB101-A to your schedule")
+    assert not graph.CLAIM_RE.search("Which section would you like to add?")
+    assert not graph.CLAIM_RE.search("You are enrolled in DB101-A and NLP301-A.")
 
 
 def add_call(section_id):

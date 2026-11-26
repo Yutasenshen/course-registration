@@ -14,12 +14,11 @@ langchain-core>=1.0
 langchain-ollama>=1.0
 sqlglot>=25                # Text-to-SQL validation
 
-# Email (Gmail API + MCP) - used by mail/, not by the web server
-# langchain[mcp]
-# fastmcp
-# google-api-python-client
-# google-auth-oauthlib
-# google-auth-httplib2
+# Email (Gmail API + MCP) - used by mail/
+fastmcp>=4.2
+google-api-python-client>=2.100
+google-auth-oauthlib>=1.2
+google-auth-httplib2>=0.2
 
 # Tests
 pytest>=8
