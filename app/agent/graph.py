@@ -3,11 +3,13 @@ plus one deterministic check node:
 
     START -> assistant --tool calls--> tools --read tools--> assistant
                                              --write tools-> confirm -> END   (fixed reply, no LLM)
-                       --final answer--> check_ids --unknown IDs (once)--> assistant
-                                                   --all IDs real-------> END
+                       --final answer--> verify --problem (first time)--> assistant
+                                                --problem again---------> fixed "no change" reply -> END
+                                                --OK--------------------> END
 
-Small models sometimes invent course IDs (e.g. "SE201-A" for SE230-A). check_ids
-compares every ID in the answer with the database and sends the answer back once.
+verify catches the two lies a 3B model tells most often:
+  1. invented IDs ("SE201-A" for SE230-A): every ID is checked against the database;
+  2. "You have added WEB110-A" when add_course was never called this turn.
 After add/drop/grade, `confirm` states the database result in fixed words (replies.py).
 """
 import re
@@ -33,6 +35,15 @@ _checkpointer = InMemorySaver()
 HISTORY_MESSAGES = 16      # how many recent messages the model sees
 ID_RE = re.compile(r"\b[A-Z]{2,5}\d{3}(?:-[A-Z])?\b")   # DB101, DB101-A, STAT201-B
 CHECK_NAME = "id_check"   # marks the correction message so it is sent at most once per turn
+# "You have added ...", "has been dropped", "successfully enrolled", "added ... to your schedule"
+CLAIM_RE = re.compile(
+    r"\b(have|has|'ve|been|successfully|now)\s+(been\s+)?(added|enrolled|registered|dropped|removed|withdrawn)\b"
+    r"|\b(added|dropped|removed)\b[^.\n]*\b(to|from) your\b"
+    r"|\bgrade\b[^.\n]*\b(saved|updated|set to|changed)\b",
+    re.IGNORECASE,
+)
+NO_CHANGE_REPLY = ("Sorry, I did not make any change. Tell me the section ID (for example WEB110-A) "
+                   "and I will try again, or use the Add / Drop buttons.")
 
 
 class AssistantUnavailable(RuntimeError):
@@ -53,6 +64,22 @@ def unknown_ids(text: str) -> list[str]:
     return sorted(found - svc.known_ids()) if found else []
 
 
+def _this_turn(messages: list) -> list:
+    """Messages after the user's latest real message."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if isinstance(m, HumanMessage) and m.name != CHECK_NAME:
+            return messages[i + 1:]
+    return messages
+
+
+def claims_unmade_change(text: str, messages: list) -> bool:
+    """The answer says something was added/dropped/graded, but no write tool ran this turn."""
+    if not CLAIM_RE.search(text or ""):
+        return False
+    return not any(isinstance(m, ToolMessage) and m.name in WRITE_TOOLS for m in _this_turn(messages))
+
+
 def _already_checked(messages: list) -> bool:
     """True if a correction was already sent since the user's latest real message."""
     for m in reversed(messages):
@@ -63,18 +90,28 @@ def _already_checked(messages: list) -> bool:
     return False
 
 
-def check_ids(state: MessagesState):
-    answer = state["messages"][-1]
-    bad = unknown_ids(answer.content if isinstance(answer.content, str) else "")
-    if not bad or _already_checked(state["messages"]):
+def verify(state: MessagesState):
+    messages = state["messages"]
+    text = messages[-1].content if isinstance(messages[-1].content, str) else ""
+    problems = []
+    bad = unknown_ids(text)
+    if bad:
+        problems.append(f"these IDs do not exist: {', '.join(bad)}. Use section IDs exactly as they "
+                        "appear in tool results")
+    if claims_unmade_change(text, messages):
+        problems.append("you said something was added, dropped or graded, but you did not call "
+                        "add_course, drop_course or set_grade in this turn, so NOTHING changed. "
+                        "If the user asked for a change, call the tool now (search_courses first if needed)")
+    if not problems:
         return {}
-    note = (f"Check failed: these IDs do not exist: {', '.join(bad)}. "
-            "Rewrite your answer using section IDs exactly as they appear in the tool results "
-            "(call a tool again if you need them). Do not mention this check.")
+    if _already_checked(messages):
+        # Second failure in one turn: do not show a false answer, say plainly that nothing changed.
+        return {"messages": [AIMessage(content=NO_CHANGE_REPLY)]}
+    note = "Check failed: " + "; ".join(problems) + ". Do not mention this check to the user."
     return {"messages": [HumanMessage(content=note, name=CHECK_NAME)]}
 
 
-def _after_check(state: MessagesState) -> str:
+def _after_verify(state: MessagesState) -> str:
     last = state["messages"][-1]
     return "assistant" if isinstance(last, HumanMessage) and last.name == CHECK_NAME else END
 
@@ -112,12 +149,12 @@ def build_agent(principal: Principal, llm=None):
     builder.add_node("assistant", assistant)
     builder.add_node("tools", ToolNode(tools))
     builder.add_edge(START, "assistant")
-    builder.add_node("check_ids", check_ids)
+    builder.add_node("verify", verify)
     builder.add_node("confirm", confirm)
-    builder.add_conditional_edges("assistant", tools_condition, {"tools": "tools", END: "check_ids"})
+    builder.add_conditional_edges("assistant", tools_condition, {"tools": "tools", END: "verify"})
     builder.add_conditional_edges("tools", _after_tools, ["assistant", "confirm"])
     builder.add_edge("confirm", END)
-    builder.add_conditional_edges("check_ids", _after_check, ["assistant", END])
+    builder.add_conditional_edges("verify", _after_verify, ["assistant", END])
     return builder.compile(checkpointer=_checkpointer)
 
 
