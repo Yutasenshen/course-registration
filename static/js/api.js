@@ -3,7 +3,9 @@
 // USE_MOCK = true  → no backend needed: requests are answered by mock.js
 //                    (fake data kept in this browser tab's sessionStorage).
 // USE_MOCK = false → real requests to the FastAPI backend (same origin).
-const USE_MOCK = true;
+// Automatic: opening index.html by double-click (file://) uses the mock;
+// opening http://localhost:8000/ (served by FastAPI) uses the real backend.
+const USE_MOCK = location.protocol === 'file:';
 
 class ApiError extends Error {
   constructor(status, data) {
