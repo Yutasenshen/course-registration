@@ -244,14 +244,20 @@ def make_student_tools(principal):
 - 對話記憶（加分）：`InMemorySaver` + `thread_id = f"user-{user_id}"`，不同使用者不共用對話。
 - Text-to-SQL（必做，新增 query\_catalog tool）：只限唯讀、只限 `course_catalog` view、用唯讀 DB role + `statement_timeout`；SQL 先用 sqlglot 解析，只允許單一 SELECT、只能查 course\_catalog、強制 LIMIT 20，驗證失敗最多重試 2 次；寫入永遠走 structured tool。
 
+**已實作的程式檢查**（用 Llama 3.2 3B 實測後加上，不靠 prompt）
+
+- 加選前確認使用者自己打出了班號，或該課只有一班；否則回傳 `NEED_USER_CHOICE`，列出選項請使用者選。
+- 加選、退選、改成績之後，回覆由程式依資料庫結果產生（`app/agent/replies.py`），不交給 LLM 措辭。
+- 回覆送出前由 `verify` 節點檢查：課號必須存在於資料庫；若說了「已加選 / 已退選」但這一輪沒有執行寫入工具，就退回模型重做一次，再錯就改回固定的「沒有做任何更動」。
+
 ## 8. Email 通知（Gmail API + MCP）
 
 確認信只在選課 COMMIT 之後寄出，而且由後端程式決定寄不寄，不是由 LLM 決定。做法是 Lecture 03 的 outbox 模式：
 
 1. 加選時在同一個 transaction 寫入 `email_outbox`（status = PENDING）；ROLLBACK 就不會有這筆，也就不會寄信。
 2. `notifier.py`（背景工作）每幾秒用 `SELECT … WHERE status='PENDING' FOR UPDATE SKIP LOCKED` 取一筆，改成 SENDING。
-3. 用 MCP client（`MCPAdapter` + `PythonStdioTransport`）啟動 `gmail_server.py`，呼叫 `send_registration_confirmation(event_id)`。
-4. 成功就寫回 SENT + `gmail_message_id`；失敗就 attempts + 1，超過 3 次改 FAILED。
+3. 用 MCP client（`fastmcp Client` + `PythonStdioTransport`）啟動 `gmail_server.py`，呼叫 `send_registration_email(event_id)`。
+4. 成功就寫回 SENT + `gmail_message_id`；失敗就 attempts + 1，超過 3 次改 FAILED；Gmail 授權失效就停下並保留 PENDING；結果不明（逾時）標 FAILED，先查 Gmail 寄件備份再重寄。
 
 **MCP server 工具設計**：收件人與內容都由 server 用 `event_id` 從資料庫查出來套固定範本，不接受任意收件人或任意內文。
 
@@ -260,7 +266,7 @@ def make_student_tools(principal):
 mcp = FastMCP("Registration Mail")
 
 @mcp.tool
-def send_registration_confirmation(event_id: int) -> dict:
+def send_registration_email(event_id: int) -> dict:
     """Send the fixed confirmation email for one outbox event."""
     ev = load_event(event_id)          # 查 student email、課名、時間、總學分
     subject = f"[Course Registration] {ev.course_id} {ev.title} confirmed"
@@ -278,7 +284,7 @@ if __name__ == "__main__":
 4. 執行 `authorize.py`，只要 `gmail.send` scope，產生 `token.json`。
 5. 兩個檔案都加入 `.gitignore`。
 
-信件內容：學生姓名、課號 / section、課名、上課時間與教室、本學期總學分、寄送時間。demo 時建議把 seed 學生的 email 都設成你自己的測試信箱。
+信件內容：學生姓名、課號 / section、課名、上課時間與教室、本學期總學分、寄送時間。seed 學生的 email 是假的，demo 時在 `.env` 設定 `MAIL_REDIRECT_TO`，所有信都會改寄到這個測試信箱。
 
 ## 9. REST API 規格
 
@@ -328,46 +334,43 @@ HTTP 狀態碼：未登入 401、角色不符 403、規則不通過 409（body �
 
 ```
 course-registration/
-├── README.md                 # 安裝與啟動步驟
+├── README.md                    # 功能、安裝、啟動、任務分工
 ├── requirements.txt
-├── .env.example              # DATABASE_URL, SESSION_SECRET, OLLAMA_MODEL
-├── .gitignore                # .env, credentials.json, token.json, .venv
+├── .env.example                 # DATABASE_URL, SESSION_SECRET, OLLAMA_MODEL, MAIL_REDIRECT_TO
+├── .gitignore                   # .env, credentials.json, token.json, .venv
+├── pytest.ini
+├── docs/Spec.md                 # 本規格書
 ├── db/
-│   ├── schema.sql            # Section 5 的 DDL
-│   └── seed.sql              # 測試資料（含衝堂與 16 學分情境）
+│   ├── schema.sql               # Section 5 的 DDL
+│   └── seed.sql                 # 測試資料（含衝堂、16 學分、額滿情境）
 ├── app/
-│   ├── main.py               # FastAPI、SessionMiddleware、StaticFiles
-│   ├── db.py                 # psycopg 連線（ConnectionPool）
-│   ├── auth.py               # 登入、密碼雜湊、require_student / require_instructor
+│   ├── main.py                  # FastAPI、SessionMiddleware、StaticFiles
+│   ├── config.py                # 讀 .env
+│   ├── db.py                    # psycopg ConnectionPool
+│   ├── auth.py                  # 登入、bcrypt、require_student / require_instructor
 │   ├── registration_service.py  # 唯一的商業規則層
-│   ├── routes/
-│   │   ├── courses.py
-│   │   ├── enrollments.py
-│   │   ├── instructor.py
-│   │   └── chat.py
+│   ├── routes/                  # session, courses, enrollments, instructor, chat, _errors
 │   └── agent/
-│       ├── tools.py          # make_student_tools / make_instructor_tools
+│       ├── tools.py             # 依角色的工具 + 加選防呆
+│       ├── text_to_sql.py       # query_catalog 的 SQL 驗證
+│       ├── replies.py           # 寫入工具的固定回覆
 │       ├── prompts.py
-│       └── graph.py          # build_agent(principal)
+│       └── graph.py             # LangGraph：assistant / tools / confirm / verify
 ├── mail/
-│   ├── authorize.py          # 一次性 OAuth，產生 token.json
-│   ├── gmail_sender.py       # send_email()
-│   ├── gmail_server.py       # FastMCP server
-│   └── notifier.py           # outbox worker（MCP client）
+│   ├── authorize.py             # 一次性 OAuth，產生 token.json
+│   ├── gmail_sender.py          # send_email()
+│   ├── gmail_server.py          # FastMCP server
+│   └── notifier.py              # outbox worker（MCP client）
 ├── static/
-│   ├── index.html
-│   ├── student.html
-│   ├── instructor.html
+│   ├── index.html  student.html  instructor.html
 │   ├── css/style.css
-│   └── js/ api.js  student.js  instructor.js  chat.js
-└── tests/
-    ├── test_service.py       # 衝堂、18 學分、重複、權限
-    └── test_agent_eval.py    # 自然語言指令測試集
+│   └── js/ api.js  ui.js  chat.js  student.js  instructor.js  mock.js
+└── tests/                       # pytest：API、規則、Agent、寄信
 ```
 
-`requirements.txt` 主要套件：`fastapi`、`uvicorn`、`itsdangerous`（session）、`psycopg[binary,pool]`、`passlib[bcrypt]`、`langchain`、`langgraph`、`langchain-ollama`、`langchain[mcp]`、`fastmcp`、`google-api-python-client`、`google-auth-oauthlib`、`python-dotenv`、`pytest`。版本請以課堂 Lecture 03 測過的版本為準並鎖定。
+`requirements.txt` 主要套件：`fastapi`、`uvicorn`、`itsdangerous`（session）、`psycopg[binary,pool]`、`bcrypt`、`langchain`、`langgraph`、`langchain-ollama`、`sqlglot`、`fastmcp`、`google-api-python-client`、`google-auth-oauthlib`、`python-dotenv`、`pytest`。版本請以課堂 Lecture 03 測過的版本為準並鎖定。
 
-啟動順序：`ollama serve` → 建資料庫並跑 `schema.sql`、`seed.sql` → `python mail/authorize.py`（一次）→ `uvicorn app.main:app --reload` → `python mail/notifier.py`。
+啟動順序：`ollama serve` → 建資料庫並跑 `schema.sql`、`seed.sql` → `python mail/authorize.py`（一次）→ `uvicorn app.main:app --reload` → `python -m mail.notifier`。
 
 ## 12. 部署上線（用自己的網域）
 
@@ -453,3 +456,5 @@ course-registration/
 - 退選是否也需要寄信（作業只寫「完成選課」）
 - 教師功能是否也要支援自然語言（作業只要求學生用自然語言）
 - 是否必須使用 MCP 寄信，還是直接呼叫 Gmail API 即可
+
+實作進度與任務分工以 repo 的 README.md 為準。

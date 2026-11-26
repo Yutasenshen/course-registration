@@ -1,9 +1,11 @@
 # 大學選課系統（AI Agent + PostgreSQL）
 
-學生可以用**英文自然語言聊天**或**網頁表單**加退選，教師可以查修課名單、登錄成績。
+學生可以用**英文自然語言聊天**或**網頁表單**加退選，教師可以查修課名單、登錄成績，加選成功會收到 **Gmail 確認信**。
 兩種介面共用同一套選課規則和同一個 PostgreSQL 資料庫。完整需求見 [`docs/Spec.md`](docs/Spec.md)。
 
 **技術**：HTML / CSS / JavaScript · Python FastAPI · PostgreSQL · LangGraph · Llama 3.2 3B（Ollama）· Gmail API + MCP
+
+**目前狀態**：作業要求的必做功能全部完成，並已在 Windows 上實測（網頁、聊天、Gmail 寄信）。剩下的是加分與報告項目，見最下方「任務分工」。
 
 ---
 
@@ -19,8 +21,8 @@
 | 重複加選、同課不同班、額滿檢查 | ✅ | ✅ | 完成 |
 | 週課表、學分進度條 | ✅ | — | 完成 |
 | 教師：修課名單、登錄 / 修改成績 | ✅ | ✅ | 完成 |
-| Text-to-SQL 唯讀查詢課程目錄 | — | ✅ | 完成（待用 Ollama 實測） |
-| 加選 / 退選成功寄 Gmail 確認信（COMMIT 後才寄） | ✅ | ✅ | 程式完成，待用真的 Gmail 實測 |
+| Text-to-SQL 唯讀查詢課程目錄（例：Which courses have 2 credits?） | — | ✅ | 完成 |
+| 加選 / 退選成功寄 Gmail 確認信（COMMIT 後才寄） | ✅ | ✅ | 完成，已實測 |
 
 ## 系統怎麼運作
 
@@ -32,9 +34,26 @@
                                     mail/notifier.py ◀──┘ ──MCP──▶ mail/gmail_server.py ──▶ Gmail API
 ```
 
-- **所有選課規則只寫在 `app/registration_service.py`**。網頁 API 和聊天機器人的 tool 都呼叫它，規則才會一致。要改規則就改這裡。
-- 登入者身分只從 session cookie 取得。Agent 的 tool 看不到、也不能指定 `student_id`。
+- **所有選課規則只寫在 `app/registration_service.py`**。網頁 API 和聊天機器人的工具都呼叫它，規則才會一致。要改規則就改這裡。
+- 登入者身分只從 session cookie 取得。Agent 的工具看不到、也不能指定 `student_id`。
 - 加選成功時，在同一個資料庫交易裡寫一筆 `email_outbox`。交易失敗就不會有這筆，也就不會寄信。
+- `mail/notifier.py` 在背景讀取待寄信件，透過 MCP 呼叫 `gmail_server.py` 寄出，並記錄 SENT / FAILED。
+
+### 聊天機器人的防呆
+
+Llama 3.2 3B 實測時會選錯班、編造課號、沒呼叫工具就說「已加選」。所以這些檢查寫在程式裡，不靠 prompt：
+
+```
+使用者 → assistant（LLM 選工具）→ tools ─┬─ 查詢類 → assistant 整理回答 → verify → 回覆
+                                        └─ 加選 / 退選 / 改成績 → confirm（程式產生固定回覆）→ 回覆
+```
+
+| 問題 | 擋法 | 位置 |
+| --- | --- | --- |
+| 使用者只說課名，模型自己挑一班加選 | 必須是使用者打出的班號，或該課只有一班；否則回 `NEED_USER_CHOICE` 請使用者選 | `app/agent/tools.py` |
+| 加退選結果講錯 | 加選 / 退選 / 改成績後的回覆由程式依資料庫結果產生 | `app/agent/replies.py` |
+| 編造課號（SE201-A） | 回覆中的課號都要存在於資料庫，否則退回重寫一次 | `app/agent/graph.py` `verify` |
+| 沒呼叫工具就說「已加選」 | 這一輪沒有執行寫入工具就退回；再錯就改回「沒有做任何更動」 | `app/agent/graph.py` `verify` |
 
 ## 檔案說明
 
@@ -49,8 +68,9 @@
 | `app/auth.py` | 登入、密碼檢查、權限（`require_student` / `require_instructor`） |
 | `app/registration_service.py` | **選課規則**：加選、退選、名單、成績 |
 | `app/routes/` | REST API：`session.py`、`courses.py`、`enrollments.py`、`instructor.py`、`chat.py` |
-| `app/agent/tools.py` | Agent 能用的工具（依角色不同） |
-| `app/agent/graph.py` | LangGraph ReAct 流程、對話記憶 |
+| `app/agent/tools.py` | Agent 能用的工具（依角色不同）+ 加選防呆 |
+| `app/agent/graph.py` | LangGraph 流程：assistant / tools / confirm / verify、對話記憶 |
+| `app/agent/replies.py` | 加選 / 退選 / 改成績的固定回覆 |
 | `app/agent/prompts.py` | System prompt |
 | `app/agent/text_to_sql.py` | Text-to-SQL 安全檢查（只允許查 `course_catalog`） |
 | `mail/authorize.py` | 一次性 Gmail 授權，產生 `mail/token.json` |
@@ -58,54 +78,64 @@
 | `mail/gmail_server.py` | MCP server：唯一的工具 `send_registration_email(event_id)`，收件人和內容由資料庫決定 |
 | `mail/notifier.py` | 背景程式：讀 `email_outbox`，透過 MCP 寄信並記錄結果 |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
-| `tests/` | 自動測試（規則、權限、Agent 工具與防呆） |
+| `tests/` | 自動測試 42 項：API、選課規則、權限、Agent 防呆、寄信流程 |
 
 ## 第一次安裝（Windows，在 Git Bash 執行）
 
-需要先裝好：Python 3.11 以上、PostgreSQL、[Ollama](https://ollama.com)。
+需要先裝好：Python 3.11 以上、PostgreSQL、[Ollama](https://ollama.com/download)（不用註冊帳號）。
 
 ```bash
+cd 專案資料夾
+
 # 1. Python 環境
 python -m venv .venv
 source .venv/Scripts/activate        # Mac: source .venv/bin/activate
 pip install -r requirements.txt
 
-# 2. 資料庫（會問 postgres 的密碼；psql 找不到的話見下方說明）
+# 2. 資料庫（會問 postgres 的密碼）
 createdb -U postgres course_reg
+createdb -U postgres course_reg_test
 psql -U postgres -d course_reg -f db/schema.sql
 psql -U postgres -d course_reg -f db/seed.sql
 
-# 3. 設定檔：複製後把 YOUR_PASSWORD 改成你的 PostgreSQL 密碼
+# 3. 設定檔：複製後填入 PostgreSQL 密碼和你的測試信箱
 cp .env.example .env
+notepad .env
 
-# 4. 語言模型
+# 4. 語言模型（約 2 GB）
 ollama pull llama3.2:3b
-
-# 5. 啟動
-uvicorn app.main:app --reload
 ```
 
-打開 <http://localhost:8000/>，用 `student1` / `demo` 登入。
+### Gmail 寄信設定（一次）
 
-### 寄信（Gmail）
+1. [Google Cloud Console](https://console.cloud.google.com/) 建立專案 → 啟用 **Gmail API**。
+2. **Google Auth Platform**：目標對象選 **External**，發布狀態維持「**測試**」，在「測試使用者」加入寄件的 Gmail。
+3. **用戶端** → 建立用戶端 → 類型選 **電腦版應用程式** → 下載 JSON。
+4. 改名成 `credentials.json`，放到 `mail/`（注意 Windows 隱藏副檔名，別變成 `credentials.json.json`）。
+5. 授權：`python mail/authorize.py` → 瀏覽器登入 → 「Google 尚未驗證」按**繼續** → 允許傳送郵件。會產生 `mail/token.json`。
+6. `.env` 設定 `MAIL_REDIRECT_TO=你的信箱`（測試資料的學生 email 是假的，信會改寄到這裡）。
 
-1. 在 Google Cloud 啟用 Gmail API、建立 **Desktop app** OAuth client，下載 JSON 改名成 `mail/credentials.json`（步驟見 spec 第 8 節）。
-2. 授權一次（會開瀏覽器，用寄件的 Gmail 登入）：`python mail/authorize.py` → 產生 `mail/token.json`
-3. `.env` 設定 `MAIL_REDIRECT_TO=你的測試信箱`（測試資料的學生 email 是假的）
-4. **另開一個 Git Bash 視窗**，啟用 `.venv` 後執行：
+## 每次啟動（3 個 Git Bash 視窗）
 
-   ```bash
-   python -m mail.notifier
-   ```
+每個視窗都先執行：
 
-   它會每 5 秒檢查一次待寄信件。加選成功後幾秒內就會收到信。只想寄一次就結束：`python -m mail.notifier --once`
+```bash
+cd 專案資料夾
+source .venv/Scripts/activate
+```
 
-查看寄信狀態：`psql -U postgres -d course_reg -c "SELECT event_id, event_type, status, attempts, error FROM email_outbox"`
+| 視窗 | 指令 | 用途 | 可以關嗎 |
+| --- | --- | --- | --- |
+| A | （下指令用） | 重置資料、查詢、git、pytest | 可以 |
+| B | `uvicorn app.main:app --reload` | 網站與 API | 不行，關了網頁打不開 |
+| C | `python -m mail.notifier` | 寄確認信 | 不行，關了信會排隊，重開才補寄 |
 
-- `psql` 或 `createdb` 找不到：把 `C:\Program Files\PostgreSQL\<版本>\bin` 加進環境變數 PATH，或直接打完整路徑。
-- 資料想重置：再跑一次第 2 步的 `schema.sql` 和 `seed.sql`。
+Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:8000/>，用 `student1` / `demo` 登入。
+
+- 重置資料（視窗 A，伺服器開著也可以）：再跑一次 `schema.sql` 和 `seed.sql`。想省略輸入密碼可先 `export PGPASSWORD=密碼`（只在該視窗有效）。
 - API 文件：<http://localhost:8000/docs>
-- 不開後端也能看畫面：直接雙擊 `static/index.html`（模擬模式）。
+- 不開後端也能看畫面：直接雙擊 `static/index.html`（模擬模式，假資料）。
+- 不測聊天時可以關掉 Ollama（右下角圖示 → Quit），電腦比較安靜。
 
 ### 測試帳號
 
@@ -116,15 +146,46 @@ uvicorn app.main:app --reload
 | teacher1 | Dr. Lin | 名單、成績；不能看 teacher2 的課 |
 | teacher2 | Dr. Chen | 同上 |
 
-## 跑測試
+## 測試
 
-測試會**清空**資料庫，所以要另外建一個測試用的：
+**自動測試**（會清空 `course_reg_test`，不會動到 `course_reg`）：
 
 ```bash
-createdb -U postgres course_reg_test
-# .env 裡設定 TEST_DATABASE_URL
-pytest -v
+pytest -v        # 應該是 42 passed
 ```
+
+**手動測試**（student1 登入，視窗 B、C 開著）：
+
+| 操作 | 預期結果 |
+| --- | --- |
+| 加選 DB101-A | 課表出現，6 學分；視窗 C 顯示 `sent`；收到 `... DB101-A Database Systems confirmed` |
+| 加選 AI201-A | 被擋：衝堂；**不會**收到信 |
+| 聊天：`Add Database Systems` | 問你要 DB101-A 還是 DB101-B，不會自己選 |
+| 聊天：`Add Web Programming` → `yes` | `Registration confirmed: WEB110-A ...`，課表更新，收到信 |
+| 聊天：`Which courses have 2 credits?` | SE230-A、ST150-A |
+| 退選 WEB110-A | 收到 `... dropped` 信 |
+| student2 加選 DB101-B | 被擋：16 + 3 > 18 |
+
+查看寄信紀錄：
+
+```bash
+psql -U postgres -d course_reg -c "SELECT event_id, event_type, section_id, status, attempts FROM email_outbox"
+```
+
+## 常見問題
+
+| 錯誤訊息 | 原因與解法 |
+| --- | --- |
+| `createdb: command not found` / `psql: command not found` | PostgreSQL 不在 PATH：`echo 'export PATH="$PATH:/c/Program Files/PostgreSQL/版本/bin"' >> ~/.bashrc && source ~/.bashrc` |
+| `UnicodeDecodeError: 'cp950' codec` | 檔案裡有中文或全形符號。`requirements.txt`、`.sql`、`.env` 只用英文字元 |
+| `password authentication failed` | `.env` 的資料庫密碼錯誤 |
+| `ModuleNotFoundError` | 忘了 `source .venv/Scripts/activate` |
+| 網頁 `ERR_CONNECTION_REFUSED` | 視窗 B 的 uvicorn 沒在跑 |
+| 聊天 `The assistant is unavailable: cannot reach Ollama` | Ollama 沒開，或沒有 `ollama pull llama3.2:3b` |
+| 聊天 `Server error (500)` | 看視窗 B 最下面的紅字 |
+| notifier `Stopped: AUTH: mail/token.json not found` | 還沒執行 `python mail/authorize.py`，或 `credentials.json` 檔名不對 |
+| notifier `AUTH: ... expired or revoked` | 測試中的 OAuth app 授權約 7 天過期，重跑 `python mail/authorize.py`；排隊的信不會遺失 |
+| 風扇很吵 | 模型在跑是正常的；不用時 `ollama stop llama3.2:3b` |
 
 ## 任務分工
 
@@ -139,11 +200,11 @@ pytest -v
 | 5 | REST API 與登入 | `app/routes/`、`app/auth.py` |  | ✅ |
 | 6 | Agent 工具與 LangGraph 流程 | `app/agent/` |  | ✅ |
 | 7 | 自動測試 | `tests/` |  | ✅ |
-| 8 | **用 Ollama 實測聊天**，調整 prompt 與 tool 說明 | `app/agent/prompts.py`、`tools.py`、`replies.py` |  | ✅ |
-| 9 | **Agent 測試集**：20 句英文指令，記錄 tool 選擇與結果正確率 | `tests/agent_eval.md` |  | ⬜ |
-| 10 | **Gmail OAuth**：Google Cloud 專案、`credentials.json`、`authorize.py` | `mail/` |  | 🔧 |
-| 11 | **Gmail 寄信 + MCP server**（固定範本，收件人由資料庫決定） | `mail/gmail_sender.py`、`gmail_server.py` |  | ✅ 程式完成 |
-| 12 | **寄信 worker**：讀 `email_outbox`，COMMIT 後才寄，記錄成功 / 失敗 | `mail/notifier.py` |  | ✅ 程式完成 |
+| 8 | 用 Ollama 實測聊天、加上防呆（選班、課號、假成功） | `app/agent/` |  | ✅ |
+| 9 | **Agent 測試集**：20 句英文指令，記錄工具選擇與結果正確率 | `tests/agent_eval.md` |  | ⬜ |
+| 10 | Gmail OAuth 設定 | `mail/authorize.py` |  | ✅ |
+| 11 | Gmail 寄信 + MCP server（固定範本，收件人由資料庫決定） | `mail/gmail_sender.py`、`gmail_server.py` |  | ✅ |
+| 12 | 寄信 worker（COMMIT 後才寄、重試、授權失效不遺失） | `mail/notifier.py` |  | ✅ |
 | 13 | Text-to-SQL 改用只能讀 `course_catalog` 的資料庫帳號 | `db/`、`app/agent/text_to_sql.py` |  | ⬜ |
 | 14 | 上線：Cloudflare Tunnel + 自己的網域（spec 第 12 節） | — |  | ⬜ |
 | 15 | Demo 腳本、報告、截圖 | `docs/` |  | ⬜ |
@@ -151,7 +212,7 @@ pytest -v
 ## 協作規則
 
 1. 不直接改 `main`。每個任務開一個分支：`git checkout -b feature/任務名稱`。
-2. 寫完 push 分支，開 Pull Request，請一位組員看過再合併。
+2. 寫完 push 分支，開 Pull Request，請一位組員看過再合併。**一個分支全部 push 完再合併**，合併後要繼續改就開新分支。
 3. 開工前先 `git checkout main && git pull` 拿最新版本。
-4. **絕對不要 commit**：`.env`、`credentials.json`、`token.json`（已在 `.gitignore`）。
-5. 改到選課規則，記得跑 `pytest`。
+4. **絕對不要 commit**：`.env`、`mail/credentials.json`、`mail/token.json`（已在 `.gitignore`）。commit 前用 `git status` 確認。
+5. 改到選課規則或 Agent，記得跑 `pytest`。
