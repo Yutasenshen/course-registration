@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>My courses · Course Registration</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">Course <span>Registration</span></div>
+    <span id="mock-badge" class="mock-badge hidden" title="Data is fake; set USE_MOCK = false in js/api.js to use the real backend">Mock mode</span>
+    <div class="header-spacer"></div>
+    <div id="credit-meter" class="credit-meter" aria-live="polite">
+      <div class="bar"><div class="fill" style="width: 0"></div></div>
+      <span class="label">– / 18 credits</span>
+    </div>
+    <div class="user-chip">
+      <span id="user-name"></span>
+      <span id="user-role" class="role-badge"></span>
+    </div>
+    <button id="logout-btn" class="btn btn-sm">Sign out</button>
+  </header>
+
+  <div class="layout">
+    <main class="main-col">
+      <!-- My schedule -->
+      <section class="card">
+        <div class="card-head">
+          <h2>My schedule</h2>
+          <span id="term-label" class="muted"></span>
+        </div>
+        <div class="card-body">
+          <div id="timetable" class="timetable"></div>
+          <div class="table-wrap" style="margin-top: 16px">
+            <table class="data">
+              <thead><tr><th>Section</th><th>Course</th><th>Credits</th><th>Time</th><th>Grade</th><th></th></tr></thead>
+              <tbody id="enrolled-body"></tbody>
+            </table>
+            <div id="enrolled-empty" class="empty hidden">No courses yet. Add one below or ask the assistant.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Course search -->
+      <section class="card">
+        <div class="card-head"><h2>Find courses</h2></div>
+        <div class="card-body">
+          <form id="search-form" class="search-row">
+            <input id="search-input" class="input" placeholder="Course name, ID or instructor (e.g. database, DB101)" aria-label="Search courses">
+            <button class="btn btn-primary" type="submit">Search</button>
+          </form>
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>Section</th><th>Course</th><th>Credits</th><th>Time</th><th>Instructor</th><th>Seats</th><th></th></tr></thead>
+              <tbody id="results-body"></tbody>
+            </table>
+            <div id="results-empty" class="empty hidden">No matching courses.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Chatbot -->
+    <aside class="card chat">
+      <div class="card-head"><h2>Registration assistant</h2><span class="sub muted">English</span></div>
+      <div id="chat-log" class="chat-log" aria-live="polite"></div>
+      <div id="chat-examples" class="chat-examples"></div>
+      <form id="chat-form" class="chat-form">
+        <input id="chat-input" class="input" placeholder="e.g. Add Database Systems" autocomplete="off" aria-label="Message">
+        <button class="btn btn-primary" type="submit">Send</button>
+      </form>
+    </aside>
+  </div>
+
+  <script src="js/mock.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/chat.js"></script>
+  <script src="js/student.js"></script>
+</body>
+</html>

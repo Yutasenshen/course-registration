@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign in · Course Registration</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <main class="login-page">
+    <form id="login-form" class="card login-card" novalidate>
+      <h1>Course <span style="color: var(--accent)">Registration</span></h1>
+      <p class="muted" style="margin: 0">Sign in as a student or an instructor.</p>
+
+      <div class="form-field">
+        <label for="username">Username</label>
+        <input id="username" class="input" autocomplete="username" required>
+      </div>
+      <div class="form-field">
+        <label for="password">Password</label>
+        <input id="password" class="input" type="password" autocomplete="current-password" required>
+      </div>
+
+      <div id="login-error" class="form-error hidden" role="alert"></div>
+
+      <button class="btn btn-primary" type="submit" style="width: 100%; margin-top: 18px; padding: 9px">Sign in</button>
+
+      <div id="demo-accounts" class="demo-accounts hidden">
+        <div class="muted">Mock mode · demo accounts (password <span class="code">demo</span>):</div>
+        <div id="demo-list"></div>
+      </div>
+    </form>
+  </main>
+
+  <script src="js/mock.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script>
+    const form = document.getElementById('login-form');
+    const errorBox = document.getElementById('login-error');
+    const goHome = role => { location.href = role === 'student' ? 'student.html' : 'instructor.html'; };
+
+    // Already signed in? Skip the form.
+    api('GET', '/api/me', null, { noRedirect: true }).then(me => goHome(me.role)).catch(() => {});
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errorBox.classList.add('hidden');
+      const username = document.getElementById('username').value.trim();
+      const password = document.getElementById('password').value;
+      if (!username || !password) {
+        errorBox.textContent = 'Please enter your username and password.';
+        errorBox.classList.remove('hidden');
+        return;
+      }
+      try {
+        const res = await api('POST', '/api/login', { username, password }, { noRedirect: true });
+        goHome(res.role);
+      } catch (err) {
+        errorBox.textContent = errorMessage(err);
+        errorBox.classList.remove('hidden');
+      }
+    });
+
+    if (USE_MOCK) {
+      document.getElementById('demo-accounts').classList.remove('hidden');
+      const list = document.getElementById('demo-list');
+      for (const a of MockServer.accounts) {
+        list.append(el('button', {
+          type: 'button', class: 'chip',
+          onclick: () => {
+            document.getElementById('username').value = a.username;
+            document.getElementById('password').value = a.password;
+          },
+        }, `${a.username} (${a.role})`));
+      }
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>My sections · Course Registration</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">Course <span>Registration</span></div>
+    <span id="mock-badge" class="mock-badge hidden" title="Data is fake; set USE_MOCK = false in js/api.js to use the real backend">Mock mode</span>
+    <div class="header-spacer"></div>
+    <div class="user-chip">
+      <span id="user-name"></span>
+      <span id="user-role" class="role-badge"></span>
+    </div>
+    <button id="logout-btn" class="btn btn-sm">Sign out</button>
+  </header>
+
+  <div class="layout">
+    <main class="main-col">
+      <section class="card">
+        <div class="card-head"><h2>My sections</h2><span class="sub muted">Select one to see its roster</span></div>
+        <div class="card-body">
+          <div id="section-list" class="section-list"></div>
+        </div>
+      </section>
+
+      <section id="roster-card" class="card hidden">
+        <div class="card-head">
+          <h2 id="roster-title"></h2>
+          <span id="roster-count" class="sub muted"></span>
+        </div>
+        <div class="card-body">
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>Student ID</th><th>Name</th><th>Email</th><th>Grade</th></tr></thead>
+              <tbody id="roster-body"></tbody>
+            </table>
+            <div id="roster-empty" class="empty hidden">No students enrolled yet.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="card chat">
+      <div class="card-head"><h2>Assistant</h2><span class="sub muted">English</span></div>
+      <div id="chat-log" class="chat-log" aria-live="polite"></div>
+      <div id="chat-examples" class="chat-examples"></div>
+      <form id="chat-form" class="chat-form">
+        <input id="chat-input" class="input" placeholder="e.g. Show the roster of DB101-A" autocomplete="off" aria-label="Message">
+        <button class="btn btn-primary" type="submit">Send</button>
+      </form>
+    </aside>
+  </div>
+
+  <script src="js/mock.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/chat.js"></script>
+  <script src="js/instructor.js"></script>
+</body>
+</html>
