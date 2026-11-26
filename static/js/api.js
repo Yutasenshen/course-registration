@@ -68,6 +68,7 @@ function errorMessage(err) {
     case 'FORBIDDEN':         return 'You do not have permission to do this.';
     case 'BAD_LOGIN':         return 'Wrong username or password.';
   }
-  if (err && err.status === 0) return 'Cannot reach the server.';
+  if (err && err.status === 0) return 'Cannot reach the server. Is uvicorn running?';
+  if (err && err.status >= 500 && !d.message) return `Server error (${err.status}). Check the uvicorn window for details.`;
   return d.message || (err && err.message) || 'Something went wrong.';
 }

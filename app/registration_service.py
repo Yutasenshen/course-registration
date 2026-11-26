@@ -85,6 +85,13 @@ def search_sections(keyword: str = "") -> list[dict]:
         )
 
 
+def known_ids() -> set[str]:
+    """Every real section ID and course ID (used to catch IDs the model made up)."""
+    with pool.connection() as conn:
+        rows = conn.execute("SELECT section_id AS id FROM sections UNION SELECT course_id FROM courses").fetchall()
+    return {r["id"] for r in rows}
+
+
 def get_section(section_id: str) -> dict | None:
     with pool.connection() as conn:
         rows = _sections(conn, "s.section_id = %(id)s", {"id": _norm(section_id)})
