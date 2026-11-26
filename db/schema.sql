@@ -1,4 +1,4 @@
--- schema.sql — University Course Registration System (spec section 5)
+-- schema.sql - University Course Registration System (spec section 5)
 -- Run:  psql -d course_reg -f db/schema.sql
 -- Re-running drops and recreates everything (all data is lost).
 

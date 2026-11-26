@@ -1,4 +1,4 @@
--- seed.sql — demo data (same as static/js/mock.js).
+-- seed.sql - demo data (same as static/js/mock.js).
 -- Run after schema.sql:  psql -d course_reg -f db/seed.sql
 -- Every account's password is "demo" (bcrypt hash below).
 -- Change the student emails to your own test inbox before testing Gmail.
