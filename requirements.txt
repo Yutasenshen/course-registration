@@ -1,0 +1,26 @@
+# Web
+fastapi>=0.115
+uvicorn[standard]>=0.30
+itsdangerous>=2.1          # signed session cookie
+python-dotenv>=1.0
+bcrypt>=4.1
+
+# Database
+psycopg[binary,pool]>=3.2
+
+# Agent
+langgraph>=1.0
+langchain-core>=1.0
+langchain-ollama>=1.0
+sqlglot>=25                # Text-to-SQL validation
+
+# Email (Gmail API + MCP) — used by mail/, not by the web server
+# langchain[mcp]
+# fastmcp
+# google-api-python-client
+# google-auth-oauthlib
+# google-auth-httplib2
+
+# Tests
+pytest>=8
+httpx>=0.27

@@ -2,8 +2,10 @@
 
 ## 怎麼打開
 
-不需要後端：直接在檔案總管雙擊 `index.html`，用 Chrome 或 Edge 打開。
-目前是 **Mock mode（模擬模式）**，資料是假的，存在瀏覽器分頁裡（關掉分頁就重置）。
+有兩種打開方式，`js/api.js` 會自動判斷：
+
+- **不開後端**：在檔案總管雙擊 `index.html` → **Mock mode（模擬模式）**，資料是假的，存在瀏覽器分頁裡（關掉分頁就重置）。
+- **開後端**：`uvicorn app.main:app --reload` 後打開 `http://localhost:8000/` → 連真正的 FastAPI + PostgreSQL。
 
 測試帳號（密碼都是 `demo`）：
 
@@ -30,20 +32,13 @@
 | `student.html` | 學生：週課表、已選課程、搜尋加選、聊天 |
 | `instructor.html` | 教師：我的課程、修課名單、登錄成績、聊天 |
 | `css/style.css` | 全部樣式 |
-| `js/api.js` | `api()` 呼叫後端、錯誤訊息；**`USE_MOCK` 開關在這裡** |
+| `js/api.js` | `api()` 呼叫後端、錯誤訊息；`USE_MOCK` 自動切換 |
 | `js/ui.js` | DOM 小工具、toast、確認視窗、header |
 | `js/chat.js` | 聊天視窗（兩個頁面共用） |
 | `js/student.js` / `js/instructor.js` | 各頁面邏輯 |
 | `js/mock.js` | 假後端：同樣的 API 路徑、JSON 格式、錯誤碼與選課規則 |
 
-## 接上真正的後端
-
-1. 後端照 spec 第 9 節實作同樣的 API，並用 FastAPI 提供這個資料夾：
-   ```python
-   app.mount("/", StaticFiles(directory="static", html=True), name="static")
-   ```
-2. 把 `js/api.js` 的 `USE_MOCK` 改成 `false`。
-3. 打開 `http://localhost:8000/`。
+## 前後端的約定
 
 後端回傳的 JSON 欄位要跟 `mock.js` 一致（例如 `/api/enrollments` 回 `{term, total_credits, max_credits, sections:[…]}`，
 每個 section 有 `section_id, course_id, title, credits, instructor, meetings:[{day,start,end,room}], enrolled, capacity`）。
