@@ -54,7 +54,7 @@
 | `app/agent/prompts.py` | System prompt |
 | `app/agent/text_to_sql.py` | Text-to-SQL 安全檢查（只允許查 `course_catalog`） |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
-| `tests/` | 自動測試（28 項） |
+| `tests/` | 自動測試（規則、權限、Agent 工具與防呆） |
 
 ## 第一次安裝（Windows，在 Git Bash 執行）
 
@@ -120,7 +120,7 @@ pytest -v
 | 5 | REST API 與登入 | `app/routes/`、`app/auth.py` |  | ✅ |
 | 6 | Agent 工具與 LangGraph 流程 | `app/agent/` |  | ✅ |
 | 7 | 自動測試 | `tests/` |  | ✅ |
-| 8 | **用 Ollama 實測聊天**，調整 prompt 與 tool 說明 | `app/agent/prompts.py`、`tools.py` |  | ⬜ |
+| 8 | **用 Ollama 實測聊天**，調整 prompt 與 tool 說明 | `app/agent/prompts.py`、`tools.py`、`replies.py` |  | ✅ |
 | 9 | **Agent 測試集**：20 句英文指令，記錄 tool 選擇與結果正確率 | `tests/agent_eval.md` |  | ⬜ |
 | 10 | **Gmail OAuth**：Google Cloud 專案、`credentials.json`、`authorize.py` | `mail/` |  | ⬜ |
 | 11 | **Gmail 寄信 + MCP server**（固定範本，收件人由資料庫決定） | `mail/gmail_sender.py`、`gmail_server.py` |  | ⬜ |

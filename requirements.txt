@@ -14,7 +14,7 @@ langchain-core>=1.0
 langchain-ollama>=1.0
 sqlglot>=25                # Text-to-SQL validation
 
-# Email (Gmail API + MCP) — used by mail/, not by the web server
+# Email (Gmail API + MCP) - used by mail/, not by the web server
 # langchain[mcp]
 # fastmcp
 # google-api-python-client

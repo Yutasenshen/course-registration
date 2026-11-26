@@ -1,5 +1,6 @@
 """Agent tools and Text-to-SQL guard. No Ollama needed: tools are called directly."""
 import pytest
+from langchain_core.messages import HumanMessage
 
 from app.agent.text_to_sql import UnsafeQuery, run_catalog_query, validate_catalog_select
 from app.agent.tools import make_instructor_tools, make_student_tools
@@ -16,8 +17,10 @@ def tool(tools, name):
 def test_student_tools_use_the_logged_in_student():
     tools = make_student_tools(AMY)
     assert "student_id" not in tool(tools, "add_course").args      # the model cannot choose the student
-    assert tool(tools, "add_course").invoke({"section_id": "DB101-A"})["ok"] is True
-    assert tool(tools, "add_course").invoke({"section_id": "AI201-A"})["code"] == "SCHEDULE_CONFLICT"
+    said = lambda text: {"messages": [HumanMessage(content=text)]}
+    assert tool(tools, "add_course").invoke({"section_id": "DB101-A", "state": said("Add DB101-A")})["ok"] is True
+    assert tool(tools, "add_course").invoke(
+        {"section_id": "AI201-A", "state": said("add ai201-a")})["code"] == "SCHEDULE_CONFLICT"
     assert tool(tools, "list_my_enrollments").invoke({})["total_credits"] == 6
 
 
@@ -56,3 +59,16 @@ def test_forces_limit():
 def test_runs_catalog_query():
     r = run_catalog_query("```sql\nSELECT DISTINCT course_id, credits FROM course_catalog WHERE credits = 2 ORDER BY course_id\n```")
     assert r["ok"] and [row["course_id"] for row in r["rows"]] == ["SE230", "ST150"]
+
+
+def test_add_course_needs_the_users_choice():
+    """DB101 has two sections: the model may not pick one the user never named."""
+    add = tool(make_student_tools(AMY), "add_course")
+    r = add.invoke({"section_id": "DB101-A", "state": {"messages": [HumanMessage(content="Add Database Systems")]}})
+    assert r["code"] == "NEED_USER_CHOICE"
+    assert {o["section_id"] for o in r["options"]} == {"DB101-A", "DB101-B"}
+    # a course with only one section can be added from its name
+    r = add.invoke({"section_id": "WEB110-A", "state": {"messages": [HumanMessage(content="Add Web Programming")]}})
+    assert r["ok"] is True
+    # the model never sees the injected state argument
+    assert "state" not in add.args
