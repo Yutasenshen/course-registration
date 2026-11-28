@@ -28,11 +28,11 @@ from app.agent.prompts import system_prompt
 from app.agent.replies import WRITE_TOOLS, reply_for
 from app.agent.tools import make_tools
 from app.auth import Principal
-from app.config import OLLAMA_BASE_URL, OLLAMA_MODEL
+from app.config import OLLAMA_BASE_URL, OLLAMA_KEEP_ALIVE, OLLAMA_MODEL, OLLAMA_NUM_PREDICT
 
 # Conversation memory per user (thread_id = user). In-memory: lost on server restart.
 _checkpointer = InMemorySaver()
-HISTORY_MESSAGES = 16      # how many recent messages the model sees
+HISTORY_TURNS = 6          # how many earlier turns (question + final answer) the model sees
 ID_RE = re.compile(r"\b[A-Z]{2,5}\d{3}(?:-[A-Z])?\b")   # DB101, DB101-A, STAT201-B
 CHECK_NAME = "id_check"   # marks the correction message so it is sent at most once per turn
 # "You have added ...", "has been dropped", "successfully enrolled", "added ... to your schedule"
@@ -50,12 +50,31 @@ class AssistantUnavailable(RuntimeError):
     pass
 
 
-def _recent(messages: list) -> list:
-    """Keep the last messages, without starting on an orphan ToolMessage."""
-    recent = messages[-HISTORY_MESSAGES:]
-    while recent and isinstance(recent[0], ToolMessage):
-        recent = recent[1:]
-    return recent
+def _is_user_turn_start(m) -> bool:
+    return isinstance(m, HumanMessage) and m.name != CHECK_NAME
+
+
+def _context(messages: list) -> list:
+    """What the model sees: earlier turns shortened to "user question + final answer",
+    the current turn complete.
+
+    Old tool calls and tool results are dropped: on a CPU they made every turn re-read
+    hundreds of tokens (the main cost measured with scripts/bench_chat.py), and the
+    3B model sometimes mixed them up with the current request. The guardrails still
+    see the full state (InjectedState / verify), only the model's input is shortened.
+    """
+    starts = [i for i, m in enumerate(messages) if _is_user_turn_start(m)]
+    if not starts:
+        return list(messages)
+    current = messages[starts[-1]:]                     # this turn, unchanged (tool pairs intact)
+    earlier = []
+    for begin, end in zip(starts[:-1], starts[1:]):
+        turn = messages[begin:end]
+        answers = [m for m in turn if isinstance(m, AIMessage) and not m.tool_calls and m.content]
+        earlier.append(turn[0])                         # the user's question
+        if answers:
+            earlier.append(AIMessage(content=answers[-1].content))   # only the final reply
+    return earlier[-2 * HISTORY_TURNS:] + current
 
 
 def unknown_ids(text: str) -> list[str]:
@@ -138,12 +157,13 @@ def confirm(state: MessagesState):
 def build_agent(principal: Principal, llm=None):
     """llm: any LangChain chat model; defaults to Ollama. Tests pass a scripted fake model."""
     tools = make_tools(principal)
-    llm = llm or ChatOllama(model=OLLAMA_MODEL, base_url=OLLAMA_BASE_URL, temperature=0)
+    llm = llm or ChatOllama(model=OLLAMA_MODEL, base_url=OLLAMA_BASE_URL, temperature=0,
+                            keep_alive=OLLAMA_KEEP_ALIVE, num_predict=OLLAMA_NUM_PREDICT)
     model = llm.bind_tools(tools)
     system = SystemMessage(content=system_prompt(principal))
 
     def assistant(state: MessagesState):
-        return {"messages": [model.invoke([system] + _recent(state["messages"]))]}
+        return {"messages": [model.invoke([system] + _context(state["messages"]))]}
 
     builder = StateGraph(MessagesState)
     builder.add_node("assistant", assistant)

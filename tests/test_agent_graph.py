@@ -80,3 +80,64 @@ def test_add_reply_comes_from_the_database_result():
 
 def test_unknown_ids():
     assert graph.unknown_ids("Take DB101-A or SE201-A, room R301") == ["SE201-A"]
+
+
+# ---------------------------------------------------------------- what the model sees (_context)
+def tool_result(name, content, call_id="c1"):
+    from langchain_core.messages import ToolMessage
+    return ToolMessage(content=content, name=name, tool_call_id=call_id)
+
+
+def test_context_keeps_question_and_final_answer_of_earlier_turns():
+    from langchain_core.messages import ToolMessage
+    check = HumanMessage(content="Check failed: ...", name=graph.CHECK_NAME)
+    search = AIMessage(content="", tool_calls=[{"name": "search_courses", "args": {"keyword": "web"}, "id": "s1"}])
+    history = [
+        HumanMessage(content="Find web courses"), search, tool_result("search_courses", "[...]", "s1"),
+        AIMessage(content="SE999-A Web"), check, AIMessage(content="WEB110-A Web Programming"),   # retried answer
+        HumanMessage(content="Add WEB110-A"), add_call("WEB110-A"), tool_result("add_course", '{"ok": true}'),
+    ]
+    ctx = graph._context(history)
+    assert [m.content for m in ctx[:2]] == ["Find web courses", "WEB110-A Web Programming"]   # final answer only
+    assert ctx[2:] == history[6:]                                    # current turn complete, in order
+    assert not any(isinstance(m, ToolMessage) for m in ctx[:2]) and check not in ctx
+
+
+def test_context_tool_calls_stay_paired_and_history_is_limited():
+    from langchain_core.messages import ToolMessage
+    history = []
+    for i in range(graph.HISTORY_TURNS + 3):
+        history += [HumanMessage(content=f"q{i}"), add_call("DB101-A"),
+                    tool_result("add_course", "{}"), AIMessage(content=f"a{i}")]
+    history += [HumanMessage(content="now"), add_call("DB101-A"), tool_result("add_course", "{}")]
+    ctx = graph._context(history)
+    assert len(ctx) == 2 * graph.HISTORY_TURNS + 3
+    assert ctx[0].content == f"q{3}"                                 # oldest turns dropped
+    for i, m in enumerate(ctx):                                      # every tool call has its result next
+        if isinstance(m, AIMessage) and m.tool_calls:
+            assert isinstance(ctx[i + 1], ToolMessage) and ctx[i + 1].tool_call_id == m.tool_calls[0]["id"]
+
+
+SEEN = []
+
+
+class RecordingModel(ScriptedModel):
+    """Also records the messages each model call receives."""
+    def invoke(self, input, *args, **kwargs):
+        SEEN.append(list(input))
+        return super().invoke(input, *args, **kwargs)
+
+
+def test_model_does_not_see_old_tool_results():
+    from langchain_core.messages import ToolMessage
+    principal = Principal(user_id=908, role="student", name="Amy", student_id="S001")
+    cfg = {"configurable": {"thread_id": "t-908"}, "recursion_limit": 16}
+    graph.build_agent(principal, llm=RecordingModel(messages=iter([add_call("DB101-A")]))).invoke(
+        {"messages": [HumanMessage(content="Add DB101-A")]}, config=cfg)
+    SEEN.clear()
+    out = graph.build_agent(principal, llm=RecordingModel(messages=iter([AIMessage(content="You have DB101-A.")]))
+                            ).invoke({"messages": [HumanMessage(content="Show my schedule")]}, config=cfg)
+    seen = SEEN[0]
+    assert not any(isinstance(m, ToolMessage) for m in seen)
+    assert any(m.content.startswith("Registration confirmed: DB101-A") for m in seen)   # earlier answer kept
+    assert any(isinstance(m, ToolMessage) for m in out["messages"])                     # full state still stored

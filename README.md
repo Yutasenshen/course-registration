@@ -78,7 +78,8 @@ Llama 3.2 3B 實測時會選錯班、編造課號、沒呼叫工具就說「已�
 | `mail/gmail_server.py` | MCP server：唯一的工具 `send_registration_email(event_id)`，收件人和內容由資料庫決定 |
 | `mail/notifier.py` | 背景程式：讀 `email_outbox`，透過 MCP 寄信並記錄結果 |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
-| `tests/` | 自動測試 42 項：API、選課規則、權限、Agent 防呆、寄信流程 |
+| `tests/` | 自動測試 45 項：API、選課規則、權限、Agent 防呆、寄信流程、送進模型的歷史修剪 |
+| `scripts/bench_chat.py` | 聊天速度量測：每句話各步驟的時間、呼叫的工具、token 數；`--compare` 比較兩次結果 |
 
 ## 第一次安裝（Windows，在 Git Bash 執行）
 
@@ -99,6 +100,7 @@ psql -U postgres -d course_reg -f db/schema.sql
 psql -U postgres -d course_reg -f db/seed.sql
 
 # 3. 設定檔：複製後填入 PostgreSQL 密碼和你的測試信箱
+#    OLLAMA_BASE_URL 請用 127.0.0.1，不要用 localhost（Windows 上每句聊天會多等約 2 秒）
 cp .env.example .env
 notepad .env
 
@@ -151,7 +153,7 @@ Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:800
 **自動測試**（會清空 `course_reg_test`，不會動到 `course_reg`）：
 
 ```bash
-pytest -v        # 應該是 42 passed
+pytest -v        # 應該是 45 passed
 ```
 
 **手動測試**（student1 登入，視窗 B、C 開著）：
@@ -186,6 +188,7 @@ psql -U postgres -d course_reg -c "SELECT event_id, event_type, section_id, stat
 | notifier `Stopped: AUTH: mail/token.json not found` | 還沒執行 `python mail/authorize.py`，或 `credentials.json` 檔名不對 |
 | notifier `AUTH: ... expired or revoked` | 測試中的 OAuth app 授權約 7 天過期，重跑 `python mail/authorize.py`；排隊的信不會遺失 |
 | 風扇很吵 | 模型在跑是正常的；不用時 `ollama stop llama3.2:3b` |
+| 聊天很慢 | 先確認 `.env` 是 `OLLAMA_BASE_URL=http://127.0.0.1:11434`（舊的 `.env` 要手動改）。再跑 `python scripts/bench_chat.py` 看每一步花多久、模型跑在 GPU 還是 CPU |
 
 ## 任務分工
 
