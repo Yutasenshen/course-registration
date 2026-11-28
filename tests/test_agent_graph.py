@@ -80,3 +80,271 @@ def test_add_reply_comes_from_the_database_result():
 
 def test_unknown_ids():
     assert graph.unknown_ids("Take DB101-A or SE201-A, room R301") == ["SE201-A"]
+
+
+# ---------------------------------------------------------------- what the model sees (_context)
+def tool_result(name, content, call_id="c1"):
+    from langchain_core.messages import ToolMessage
+    return ToolMessage(content=content, name=name, tool_call_id=call_id)
+
+
+def test_context_keeps_question_and_final_answer_of_earlier_turns():
+    from langchain_core.messages import ToolMessage
+    check = HumanMessage(content="Check failed: ...", name=graph.CHECK_NAME)
+    search = AIMessage(content="", tool_calls=[{"name": "search_courses", "args": {"keyword": "web"}, "id": "s1"}])
+    history = [
+        HumanMessage(content="Find web courses"), search, tool_result("search_courses", "[...]", "s1"),
+        AIMessage(content="SE999-A Web"), check, AIMessage(content="WEB110-A Web Programming"),   # retried answer
+        HumanMessage(content="Add WEB110-A"), add_call("WEB110-A"), tool_result("add_course", '{"ok": true}'),
+    ]
+    ctx = graph._context(history)
+    assert [m.content for m in ctx[:2]] == ["Find web courses", "WEB110-A Web Programming"]   # final answer only
+    assert ctx[2:] == history[6:]                                    # current turn complete, in order
+    assert not any(isinstance(m, ToolMessage) for m in ctx[:2]) and check not in ctx
+
+
+def test_context_tool_calls_stay_paired_and_history_is_limited():
+    from langchain_core.messages import ToolMessage
+    history = []
+    for i in range(graph.HISTORY_TURNS + 3):
+        history += [HumanMessage(content=f"q{i}"), add_call("DB101-A"),
+                    tool_result("add_course", "{}"), AIMessage(content=f"a{i}")]
+    history += [HumanMessage(content="now"), add_call("DB101-A"), tool_result("add_course", "{}")]
+    ctx = graph._context(history)
+    assert len(ctx) == 2 * graph.HISTORY_TURNS + 3
+    assert ctx[0].content == f"q{3}"                                 # oldest turns dropped
+    for i, m in enumerate(ctx):                                      # every tool call has its result next
+        if isinstance(m, AIMessage) and m.tool_calls:
+            assert isinstance(ctx[i + 1], ToolMessage) and ctx[i + 1].tool_call_id == m.tool_calls[0]["id"]
+
+
+SEEN = []
+
+
+class RecordingModel(ScriptedModel):
+    """Also records the messages each model call receives."""
+    def invoke(self, input, *args, **kwargs):
+        SEEN.append(list(input))
+        return super().invoke(input, *args, **kwargs)
+
+
+def test_model_does_not_see_old_tool_results():
+    from langchain_core.messages import ToolMessage
+    principal = Principal(user_id=908, role="student", name="Amy", student_id="S001")
+    cfg = {"configurable": {"thread_id": "t-908"}, "recursion_limit": 16}
+    graph.build_agent(principal, llm=RecordingModel(messages=iter([add_call("DB101-A")]))).invoke(
+        {"messages": [HumanMessage(content="Add DB101-A")]}, config=cfg)
+    SEEN.clear()
+    out = graph.build_agent(principal, llm=RecordingModel(messages=iter([AIMessage(content="You have DB101-A.")]))
+                            ).invoke({"messages": [HumanMessage(content="Show my schedule")]}, config=cfg)
+    seen = SEEN[0]
+    assert not any(isinstance(m, ToolMessage) for m in seen)
+    assert any(m.content.startswith("Registration confirmed: DB101-A") for m in seen)   # earlier answer kept
+    assert any(isinstance(m, ToolMessage) for m in out["messages"])                     # full state still stored
+
+
+# ---------------------------------------------------------------- invented times / seats
+def catalog_call(sql):
+    return AIMessage(content="", tool_calls=[{"name": "query_catalog", "args": {"sql": sql}, "id": "q1"}])
+
+
+TWO_CREDITS = "SELECT section_id, title, credits FROM course_catalog WHERE credits = 2"
+
+
+def test_unsupported_facts():
+    from langchain_core.messages import ToolMessage
+    msgs = [HumanMessage(content="2 credits?"),
+            ToolMessage(content='{"rows": [{"section_id": "SE230-A", "time": "Fri 13:00-15:00", "seats": "0/45"}]}',
+                        name="search_courses", tool_call_id="x")]
+    assert graph.unsupported_facts("SE230-A meets Fri 13:00-15:00 (seats 0/45).", msgs) == []
+    assert graph.unsupported_facts("SE230-A meets 1:00-3:00, 1/30 seats", msgs) == ["01:00", "03:00", "1/30"]
+    assert graph.unsupported_facts("You have 3 / 18 credits.", msgs) == []          # not a seat count
+
+
+def test_read_results_are_answered_by_code_with_one_model_call():
+    """The model only picks the tool; a second scripted reply would be needed if it phrased the answer."""
+    msgs = run("Which courses have 2 credits?", [catalog_call(TWO_CREDITS)], user_id=910)
+    assert msgs[-1].content == ("Here is what I found:\n• SE230-A Software Engineering (2 credits)\n"
+                                "• ST150-A Statistics (2 credits)\n"
+                                "To add one, tell me its section ID (for example SE230-A).")
+
+
+def test_search_results_are_never_called_your_schedule():
+    """Seen with Llama 3.2 3B: 'You are enrolled in: Web Programming (WEB110-A)' for a search result."""
+    search = AIMessage(content="", tool_calls=[{"name": "search_courses", "args": {"keyword": "web"}, "id": "s1"}])
+    answer = run("Find courses about web", [search], user_id=914)[-1].content
+    assert answer.startswith("Here is what I found:\n• WEB110-A Web Programming: Mon 12:00-15:00")
+    assert "enrolled" not in answer.lower()
+
+
+def test_invented_times_without_a_usable_result_retry_then_unsure():
+    invented = AIMessage(content="On Friday: CN220-A at 08:00-10:00.")
+    msgs = run("What is taught on Friday?", [catalog_call("What is taught on Friday?"), invented, invented],
+               user_id=913)                                    # the tool rejected the "SQL": nothing to show
+    checks = [m for m in msgs if isinstance(m, HumanMessage) and m.name == graph.CHECK_NAME]
+    assert len(checks) == 1 and "08:00" in checks[0].content
+    assert "get_section_schedule" not in checks[0].content     # do not send the model to unrelated tools
+    assert msgs[-1].content == graph.UNSURE_REPLY
+
+
+def test_times_from_earlier_tool_results_are_allowed():
+    """Turn 1: schedule from the tool (fixed reply). Turn 2: the model repeats a time without a tool."""
+    sched = AIMessage(content="", tool_calls=[{"name": "get_section_schedule", "args": {"section_id": "DB101-A"},
+                                               "id": "g1"}])
+    first = run("When is DB101-A?", [sched], user_id=912)[-1].content
+    assert "Mon 09:00-12:00" in first
+    again = run("When does it start?", [AIMessage(content="DB101-A starts at 09:00.")], user_id=912)
+    assert again[-1].content == "DB101-A starts at 09:00."          # 09:00 came from a tool: not flagged
+
+
+def test_failed_read_tool_goes_back_to_the_model():
+    fixed_sql = "SELECT DISTINCT section_id, title, day_of_week, start_time, end_time FROM course_catalog WHERE day_of_week = 5"
+    msgs = run("What is taught on Friday?", [catalog_call("What is taught on Friday?"),      # rejected
+                                             catalog_call(fixed_sql)], user_id=915)          # model retries
+    assert msgs[-1].content.startswith("Here is what I found:\n• CN220-A Computer Networks: Fri 09:00-12:00")
+    assert "SE230-A Software Engineering: Fri 13:00-15:00" in msgs[-1].content
+
+
+def test_instructor_read_reply_has_no_add_hint():
+    principal = Principal(user_id=916, role="instructor", name="Dr. Lin", instructor_id="T001")
+    roster = AIMessage(content="", tool_calls=[{"name": "list_roster", "args": {"section_id": "DB101-A"}, "id": "r1"}])
+    out = graph.build_agent(principal, llm=ScriptedModel(messages=iter([roster]))).invoke(
+        {"messages": [HumanMessage(content="Show the roster of DB101-A")]},
+        config={"configurable": {"thread_id": "t-916"}, "recursion_limit": 16})
+    text = out["messages"][-1].content
+    assert text.startswith("Students in DB101-A Database Systems:") and "To add one" not in text
+
+
+# ---------------------------------------------------------------- fixed read replies (replies.describe_read)
+def test_read_reply_formats():
+    from app.agent.replies import describe_read
+    brief = {"section_id": "DB101-A", "title": "Database Systems", "credits": 3, "instructor": "Dr. Lin",
+             "time": "Mon 09:00-12:00", "seats": "1/40"}
+    line = "• DB101-A Database Systems: Mon 09:00-12:00 (3 credits, seats 1/40, Dr. Lin)"
+    assert describe_read("search_courses", [brief]) == "Here is what I found:\n" + line
+    assert describe_read("get_section_schedule", brief) == "Here is what I found:\n" + line
+    assert describe_read("list_my_sections", []) == "I found no matching course sections."
+    assert describe_read("list_my_enrollments", {"total_credits": 3, "max_credits": 18, "sections": [brief]}) == (
+        "You are enrolled in:\n" + line + "\nTotal: 3 / 18 credits.")
+    assert describe_read("list_roster", {"section_id": "DB101-A", "title": "Database Systems",
+                                         "students": [{"student_id": "S003", "name": "Cathy", "grade": None}]}) == (
+        "Students in DB101-A Database Systems:\n• S003 Cathy (grade: not set)")
+    rows = [{"section_id": "AI201-A", "title": "Artificial Intelligence", "day_of_week": 1,
+             "start_time": "10:00", "end_time": "12:00"},
+            {"section_id": "AI201-A", "title": "Artificial Intelligence", "day_of_week": 4,
+             "start_time": "10:00", "end_time": "11:00"}]
+    assert describe_read("query_catalog", {"ok": True, "rows": rows}) == (
+        "Here is what I found:\n• AI201-A Artificial Intelligence: Mon 10:00-12:00, Thu 10:00-11:00")
+    assert describe_read("query_catalog", {"ok": True, "rows": []}).startswith("No course")
+    assert describe_read("query_catalog", {"ok": False, "code": "REJECTED_SQL"}) is None
+    assert describe_read("search_courses", {"ok": False, "code": "NO_MATCH"}) is None
+
+
+def test_read_reply_uses_only_returned_columns():
+    from app.agent.replies import describe_read
+    text = describe_read("query_catalog", {"ok": True, "rows": [
+        {"section_id": "SE230-A", "title": "Software Engineering", "credits": 2}]})
+    assert text == "Here is what I found:\n• SE230-A Software Engineering (2 credits)"   # no time, no seats
+
+
+# ---------------------------------------------------------------- letter choice, guards, suggestions (whole graph)
+def test_letter_after_the_question_adds_without_the_model():
+    """'Add Database Systems' -> which one? -> 'B': the second turn needs no model reply at all."""
+    run("Add Database Systems", [add_call("DB101-A")], user_id=920)          # model guesses -> question
+    msgs = run("B", [], user_id=920)                                         # no scripted reply available
+    assert msgs[-1].content.startswith("Registration confirmed: DB101-B Database Systems")
+
+
+def test_question_text_mentions_the_letters():
+    msgs = run("Add Database Systems", [add_call("DB101-A")], user_id=921)
+    assert "just the letter (A or B)" in msgs[-1].content
+
+
+def test_other_replies_to_the_question_go_to_the_model():
+    run("Add Database Systems", [add_call("DB101-A")], user_id=922)
+    msgs = run("What time is B?", [AIMessage(content="DB101-B meets Wed 13:00-16:00.")], user_id=922)
+    assert msgs[-1].content == "DB101-B meets Wed 13:00-16:00."             # time came from the options
+
+
+def test_auto_select_changes_nothing():
+    """Seen with Llama 3.2 3B: add_course + drop_course for 'auto select course to 18 credits'."""
+    both = AIMessage(content="", tool_calls=[
+        {"name": "add_course", "args": {"section_id": "WEB110-A"}, "id": "a1"},
+        {"name": "drop_course", "args": {"section_id": "NLP301-A"}, "id": "d1"}])
+    reply = run("auto select course to 18 credits", [both], user_id=923)[-1].content
+    assert "I did not add anything" in reply and "I did not drop anything" in reply
+    assert "Registration confirmed" not in reply and "Dropped" not in reply
+    from app import registration_service as svc
+    amy = Principal(user_id=923, role="student", name="Amy", student_id="S001")
+    assert [s["section_id"] for s in svc.get_enrollments(amy)["sections"]] == ["NLP301-A"]
+
+
+def test_suggestions_are_shown_when_a_guessed_add_is_blocked():
+    step = AIMessage(content="", tool_calls=[
+        {"name": "suggest_courses", "args": {}, "id": "s1"},
+        {"name": "add_course", "args": {"section_id": "WEB110-A"}, "id": "a1"}])
+    reply = run("Pick courses for me until I have 18 credits", [step], user_id=924)[-1].content
+    assert reply.startswith("You have 3 / 18 credits, so 15 credits are left.")
+    assert "WEB110-A" in reply and "Registration confirmed" not in reply
+
+
+def test_suggest_courses_reply():
+    step = AIMessage(content="", tool_calls=[{"name": "suggest_courses", "args": {}, "id": "s1"}])
+    reply = run("What can I still take?", [step], user_id=925)[-1].content
+    assert "These sections fit your current schedule" in reply and "I will not add any of them" in reply
+
+
+# ---------------------------------------------------------------- plan_courses -> "yes"
+def plan_call():
+    return AIMessage(content="", tool_calls=[{"name": "plan_courses", "args": {}, "id": "p1"}])
+
+
+def test_auto_select_proposes_a_plan_and_adds_nothing():
+    reply = run("auto select course to 18 credits", [plan_call()], user_id=930)[-1].content
+    assert reply.startswith("You have 3 / 18 credits. I can add 15 credits with these 5 sections")
+    assert 'Reply "yes" to add all of them' in reply and "Total after adding: 18 / 18" in reply
+    from app import registration_service as svc
+    amy = Principal(user_id=930, role="student", name="Amy", student_id="S001")
+    assert svc.get_enrollments(amy)["total_credits"] == 3
+
+
+def test_yes_adds_the_whole_plan_without_the_model():
+    run("auto select course to 18 credits", [plan_call()], user_id=931)
+    msgs = run("yes", [], user_id=931)                       # no scripted model reply: model not used
+    reply = msgs[-1].content
+    assert reply.count("Registration confirmed:") == 5 and reply.endswith(
+        "You now have 18 credits. A confirmation email will be sent for each course.")
+    from app import registration_service as svc
+    amy = Principal(user_id=931, role="student", name="Amy", student_id="S001")
+    assert svc.get_enrollments(amy)["total_credits"] == 18
+
+
+def test_anything_but_yes_does_not_add_the_plan():
+    run("auto select course to 18 credits", [plan_call()], user_id=932)
+    msgs = run("swap AI201-A for something else", [AIMessage(content="Which course would you like instead?")],
+               user_id=932)
+    assert msgs[-1].content == "Which course would you like instead?"
+    from app import registration_service as svc
+    amy = Principal(user_id=932, role="student", name="Amy", student_id="S001")
+    assert svc.get_enrollments(amy)["total_credits"] == 3
+
+
+def test_yes_later_does_not_reuse_an_old_plan():
+    run("auto select course to 18 credits", [plan_call()], user_id=933)
+    run("Show my schedule", [AIMessage(content="", tool_calls=[{"name": "list_my_enrollments", "args": {},
+                                                                "id": "l1"}])], user_id=933)
+    msgs = run("yes", [AIMessage(content="What would you like to do?")], user_id=933)   # plan expired
+    assert msgs[-1].content == "What would you like to do?"
+
+
+def test_plan_part_failure_is_reported():
+    """A seat taken between the plan and "yes": that one is rejected, the rest is added."""
+    run("auto select course to 18 credits", [plan_call()], user_id=934)
+    import psycopg
+    from tests.conftest import TEST_DB
+    with psycopg.connect(TEST_DB, autocommit=True) as conn:        # fill AI201-A (in the plan) to capacity
+        conn.execute("UPDATE sections SET capacity = 1 WHERE section_id = 'AI201-A'")
+        conn.execute("INSERT INTO enrollments (student_id, section_id) VALUES ('S003', 'AI201-A')")
+    reply = run("yes", [], user_id=934)[-1].content
+    assert "Registration rejected for AI201-A: this section is full." in reply
+    assert reply.count("Registration confirmed:") == 4 and "You now have 15 credits" in reply

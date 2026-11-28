@@ -44,14 +44,20 @@
 Llama 3.2 3B 實測時會選錯班、編造課號、沒呼叫工具就說「已加選」。所以這些檢查寫在程式裡，不靠 prompt：
 
 ```
-使用者 → assistant（LLM 選工具）→ tools ─┬─ 查詢類 → assistant 整理回答 → verify → 回覆
-                                        └─ 加選 / 退選 / 改成績 → confirm（程式產生固定回覆）→ 回覆
+使用者 → assistant（LLM 理解問題、選工具和參數）→ tools ─┬─ 查詢類，成功 → answer（程式依查詢結果產生回覆）→ 回覆
+                                                    ├─ 查詢類，失敗 → assistant（看到錯誤訊息，可以重試）
+                                                    └─ 加選 / 退選 / 改成績 → confirm（程式產生固定回覆）→ 回覆
+LLM 沒有呼叫工具就直接回答時 → verify 檢查 → 回覆
 ```
 
 | 問題 | 擋法 | 位置 |
 | --- | --- | --- |
-| 使用者只說課名，模型自己挑一班加選 | 必須是使用者打出的班號，或該課只有一班；否則回 `NEED_USER_CHOICE` 請使用者選 | `app/agent/tools.py` |
+| 使用者只說課名，模型自己挑一班加選 | 有多班時必須是使用者打出的班號，或回答「哪一班？」時打的字母（`B`）；否則回 `NEED_USER_CHOICE` 請使用者選 | `app/agent/guards.py` |
+| 使用者沒說的加選 / 退選 / 改成績（例：`auto select course to 18 credits` 時模型自己加選又退選） | 寫入前檢查使用者最近兩句話：加選、退選要提到班號、課號或課名；改成績要提到學號和成績。不符合就不寫入（`NOT_REQUESTED`） | `app/agent/guards.py` |
 | 加退選結果講錯 | 加選 / 退選 / 改成績後的回覆由程式依資料庫結果產生 | `app/agent/replies.py` |
+| 查詢結果講錯（編造上課時間、名額，把搜尋結果說成「你有修」） | 查詢類工具的回覆也由程式依查詢結果產生，只列出工具回傳的欄位 | `app/agent/replies.py`、`graph.py` `answer` |
+| 把問句當成 SQL 傳給 `query_catalog`（`"What is taught on Friday?"`） | 錯誤訊息附上 SQL 範例和星期代號，模型可以在同一輪重試 | `app/agent/text_to_sql.py` |
+| 沒有用工具就說出時間、名額 | `verify` 檢查時間和名額必須出現在工具結果裡，否則退回一次，再錯就回固定的「無法確認」 | `app/agent/graph.py` `verify` |
 | 編造課號（SE201-A） | 回覆中的課號都要存在於資料庫，否則退回重寫一次 | `app/agent/graph.py` `verify` |
 | 沒呼叫工具就說「已加選」 | 這一輪沒有執行寫入工具就退回；再錯就改回「沒有做任何更動」 | `app/agent/graph.py` `verify` |
 
@@ -68,7 +74,8 @@ Llama 3.2 3B 實測時會選錯班、編造課號、沒呼叫工具就說「已�
 | `app/auth.py` | 登入、密碼檢查、權限（`require_student` / `require_instructor`） |
 | `app/registration_service.py` | **選課規則**：加選、退選、名單、成績 |
 | `app/routes/` | REST API：`session.py`、`courses.py`、`enrollments.py`、`instructor.py`、`chat.py` |
-| `app/agent/tools.py` | Agent 能用的工具（依角色不同）+ 加選防呆 |
+| `app/agent/tools.py` | Agent 能用的工具（依角色不同），含唯讀的 `suggest_courses`（列出還能加的班）和 `plan_courses`（排出一組不衝堂、補滿學分的課，使用者回 `yes` 才加選） |
+| `app/agent/guards.py` | 寫入工具的防呆：只能加選 / 退選 / 改成績使用者自己說出的對象；選班可以只打字母 |
 | `app/agent/graph.py` | LangGraph 流程：assistant / tools / confirm / verify、對話記憶 |
 | `app/agent/replies.py` | 加選 / 退選 / 改成績的固定回覆 |
 | `app/agent/prompts.py` | System prompt |
@@ -78,7 +85,8 @@ Llama 3.2 3B 實測時會選錯班、編造課號、沒呼叫工具就說「已�
 | `mail/gmail_server.py` | MCP server：唯一的工具 `send_registration_email(event_id)`，收件人和內容由資料庫決定 |
 | `mail/notifier.py` | 背景程式：讀 `email_outbox`，透過 MCP 寄信並記錄結果 |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
-| `tests/` | 自動測試 42 項：API、選課規則、權限、Agent 防呆、寄信流程 |
+| `tests/` | 自動測試 81 項：API、選課規則、權限、Agent 防呆（含編造時間 / 名額）、寄信流程、送進模型的歷史修剪 |
+| `scripts/bench_chat.py` | 聊天速度量測：每句話各步驟的時間、呼叫的工具、token 數；`--compare` 比較兩次結果 |
 
 ## 第一次安裝（Windows，在 Git Bash 執行）
 
@@ -99,6 +107,7 @@ psql -U postgres -d course_reg -f db/schema.sql
 psql -U postgres -d course_reg -f db/seed.sql
 
 # 3. 設定檔：複製後填入 PostgreSQL 密碼和你的測試信箱
+#    OLLAMA_BASE_URL 請用 127.0.0.1，不要用 localhost（Windows 上每句聊天會多等約 2 秒）
 cp .env.example .env
 notepad .env
 
@@ -151,7 +160,7 @@ Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:800
 **自動測試**（會清空 `course_reg_test`，不會動到 `course_reg`）：
 
 ```bash
-pytest -v        # 應該是 42 passed
+pytest -v        # 應該是 81 passed
 ```
 
 **手動測試**（student1 登入，視窗 B、C 開著）：
@@ -160,7 +169,9 @@ pytest -v        # 應該是 42 passed
 | --- | --- |
 | 加選 DB101-A | 課表出現，6 學分；視窗 C 顯示 `sent`；收到 `... DB101-A Database Systems confirmed` |
 | 加選 AI201-A | 被擋：衝堂；**不會**收到信 |
-| 聊天：`Add Database Systems` | 問你要 DB101-A 還是 DB101-B，不會自己選 |
+| 聊天：`Add Database Systems` | 問你要 DB101-A 還是 DB101-B，不會自己選；接著打 `B` 就加選 DB101-B |
+| 聊天：`What can I still take?` | 列出還放得下的班，**不會**自動加選 |
+| 聊天：`auto select course to 18 credits` → `yes` | 先列出一組不衝堂、補到 18 學分的課；回 `yes` 才全部加選（每一班都照常檢查並寄信），回別的就不加選 |
 | 聊天：`Add Web Programming` → `yes` | `Registration confirmed: WEB110-A ...`，課表更新，收到信 |
 | 聊天：`Which courses have 2 credits?` | SE230-A、ST150-A |
 | 退選 WEB110-A | 收到 `... dropped` 信 |
@@ -186,6 +197,7 @@ psql -U postgres -d course_reg -c "SELECT event_id, event_type, section_id, stat
 | notifier `Stopped: AUTH: mail/token.json not found` | 還沒執行 `python mail/authorize.py`，或 `credentials.json` 檔名不對 |
 | notifier `AUTH: ... expired or revoked` | 測試中的 OAuth app 授權約 7 天過期，重跑 `python mail/authorize.py`；排隊的信不會遺失 |
 | 風扇很吵 | 模型在跑是正常的；不用時 `ollama stop llama3.2:3b` |
+| 聊天很慢 | 先確認 `.env` 是 `OLLAMA_BASE_URL=http://127.0.0.1:11434`（舊的 `.env` 要手動改）。再跑 `python scripts/bench_chat.py` 看每一步花多久、模型跑在 GPU 還是 CPU |
 
 ## 任務分工
 

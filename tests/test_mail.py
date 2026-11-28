@@ -32,6 +32,7 @@ def fake_gmail(monkeypatch, sent):
         return {"status": "accepted", "message_id": f"msg-{len(sent)}"}
     monkeypatch.setattr(gmail_server, "send_email", send)
     monkeypatch.setenv("DATABASE_URL", TEST_DB)
+    monkeypatch.delenv("MAIL_REDIRECT_TO", raising=False)
 
 
 def run_worker():

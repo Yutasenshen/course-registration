@@ -85,6 +85,13 @@ def search_sections(keyword: str = "") -> list[dict]:
         )
 
 
+def sections_of_course(course_id: str) -> list[dict]:
+    """All sections of one course this term."""
+    with pool.connection() as conn:
+        return _sections(conn, "s.term = %(term)s AND s.course_id = %(cid)s",
+                         {"term": CURRENT_TERM, "cid": (course_id or "").strip().upper()})
+
+
 def known_ids() -> set[str]:
     """Every real section ID and course ID (used to catch IDs the model made up)."""
     with pool.connection() as conn:
@@ -118,6 +125,79 @@ def get_enrollments(principal: Principal) -> dict:
     for s in sections:
         s["grade"] = grades.get(s["section_id"])
     return {"term": CURRENT_TERM, "total_credits": total, "max_credits": MAX_CREDITS, "sections": sections}
+
+
+def suggest_sections(principal: Principal) -> dict:
+    """Read-only: sections the student could still add one at a time (same rules as add_enrollment:
+    not the same course, credits fit, no time overlap, not full). Nothing is added here."""
+    if principal.role != "student":
+        return {"ok": False, "code": "FORBIDDEN"}
+    sid = principal.student_id
+    with pool.connection() as conn:
+        current = _credits(conn, sid)
+        remaining = MAX_CREDITS - current
+        rows = _sections(
+            conn,
+            """s.term = %(term)s
+               AND c.credits <= %(remaining)s
+               AND s.course_id NOT IN (
+                   SELECT s2.course_id FROM enrollments e2 JOIN sections s2 ON s2.section_id = e2.section_id
+                   WHERE e2.student_id = %(sid)s AND s2.term = %(term)s)
+               AND (SELECT count(*) FROM enrollments e3 WHERE e3.section_id = s.section_id) < s.capacity
+               AND NOT EXISTS (
+                   SELECT 1 FROM schedules new_sc
+                   JOIN schedules old_sc ON old_sc.day_of_week = new_sc.day_of_week
+                                        AND new_sc.start_time < old_sc.end_time
+                                        AND old_sc.start_time < new_sc.end_time
+                   JOIN enrollments e4 ON e4.section_id = old_sc.section_id
+                   JOIN sections s4    ON s4.section_id = e4.section_id
+                   WHERE new_sc.section_id = s.section_id AND e4.student_id = %(sid)s AND s4.term = %(term)s)""",
+            {"term": CURRENT_TERM, "remaining": remaining, "sid": sid},
+        )
+    return {"ok": True, "current_credits": current, "max_credits": MAX_CREDITS,
+            "remaining_credits": remaining, "sections": rows}
+
+
+def _overlap(a: dict, b: dict) -> bool:
+    """Two sections share a weekday and their times overlap (10:00-12:00 / 12:00-13:00 do not)."""
+    return any(x["day"] == y["day"] and x["start"] < y["end"] and y["start"] < x["end"]
+               for x in a["meetings"] for y in b["meetings"])
+
+
+MAX_PLAN_CANDIDATES = 20     # exhaustive search below this; plenty for one term's catalog
+
+
+def plan_sections(principal: Principal) -> dict:
+    """Read-only: one set of sections that fills the remaining credits as far as possible.
+    No two of them overlap, at most one section per course, each one also passes suggest_sections.
+    Best = most credits; then fewest sections; then the alphabetically first section IDs (stable)."""
+    s = suggest_sections(principal)
+    if not s.get("ok"):
+        return s
+    remaining = s["remaining_credits"]
+    cands = sorted(s["sections"], key=lambda r: r["section_id"])[:MAX_PLAN_CANDIDATES]
+    best: list[dict] = []
+
+    def key(plan):
+        return (-sum(p["credits"] for p in plan), len(plan), [p["section_id"] for p in plan])
+
+    def search(i: int, chosen: list[dict], credits: int):
+        nonlocal best
+        if key(chosen) < key(best):
+            best = list(chosen)
+        for j in range(i, len(cands)):
+            c = cands[j]
+            if credits + c["credits"] > remaining:
+                continue
+            if any(c["course_id"] == p["course_id"] or _overlap(c, p) for p in chosen):
+                continue
+            chosen.append(c)
+            search(j + 1, chosen, credits + c["credits"])
+            chosen.pop()
+
+    search(0, [], 0)
+    added = sum(p["credits"] for p in best)
+    return {**s, "sections": best, "plan_credits": added, "total_after": s["current_credits"] + added}
 
 
 def add_enrollment(principal: Principal, section_id: str) -> dict:
