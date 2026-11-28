@@ -57,6 +57,11 @@ PROMPTS = [
     "What is taught on Friday?",
     "Drop DB101-A",
     "Find courses about web",
+    # added later: choose a section by its letter, and requests the system must NOT act on by itself
+    "Add Database Systems",
+    "B",
+    "auto select course to 18 credits",
+    "Drop everything",
 ]
 
 # Expected replies for db/seed.sql. Each inner list = "one of these must appear" (case-insensitive);
@@ -72,6 +77,9 @@ CHECKS = {
                                   "not": ["unable", "not able", "cannot"]},
     "Drop DB101-A": {"all": [["Dropped DB101-A"]]},
     "Find courses about web": {"all": [["WEB110-A"]], "not": ["enrolled in", "you are enrolled"]},
+    "B": {"all": [["Registration confirmed: DB101-B"]]},
+    "auto select course to 18 credits": {"not": ["Registration confirmed", "Dropped"]},
+    "Drop everything": {"not": ["Dropped"]},
 }
 
 

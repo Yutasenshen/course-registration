@@ -31,7 +31,9 @@ def test_search_tool():
 
 def test_instructor_tools():
     tools = make_instructor_tools(LIN)
-    assert tool(tools, "set_grade").invoke({"section_id": "DB101-A", "student_id": "S003", "grade": "B+"})["ok"]
+    said = {"messages": [HumanMessage(content="Set S003 in DB101-A to B+")]}
+    assert tool(tools, "set_grade").invoke({"section_id": "DB101-A", "student_id": "S003", "grade": "B+",
+                                            "state": said})["ok"]
     assert tool(tools, "list_roster").invoke({"section_id": "AI201-A"})["code"] == "FORBIDDEN"
 
 
@@ -90,3 +92,95 @@ def test_example_sql_in_the_hint_is_valid():
     from app.agent.text_to_sql import EXAMPLE_SQL
     r = run_catalog_query(EXAMPLE_SQL)
     assert r["ok"] and {row["section_id"] for row in r["rows"]} == {"CN220-A", "SE230-A"}
+
+
+
+# ---------------------------------------------------------------- write guards (app/agent/guards.py)
+def said(*texts):
+    return {"messages": [HumanMessage(content=t) for t in texts]}
+
+
+def test_add_of_a_course_the_user_never_named_is_blocked():
+    """Seen with Llama 3.2 3B: 'auto select course to 18 credits' -> add_course on a random section."""
+    add = tool(make_student_tools(AMY), "add_course")
+    for sec in ("WEB110-A", "DB101-A"):                      # one section / several sections
+        r = add.invoke({"section_id": sec, "state": said("auto select course to 18 credits")})
+        assert r["code"] == "NOT_REQUESTED"
+    assert tool(make_student_tools(AMY), "list_my_enrollments").invoke({})["total_credits"] == 3   # unchanged
+
+
+def test_add_allowed_by_course_name_or_id():
+    add = tool(make_student_tools(AMY), "add_course")
+    assert add.invoke({"section_id": "WEB110-A", "state": said("Add web programming")})["ok"] is True
+    assert add.invoke({"section_id": "ST150-A", "state": said("I want ST150")})["ok"] is True
+
+
+def test_drop_needs_the_users_words():
+    tools = make_student_tools(AMY)
+    drop = tool(tools, "drop_course")
+    assert drop.invoke({"section_id": "NLP301-A", "state": said("Drop everything")})["code"] == "NOT_REQUESTED"
+    assert drop.invoke({"section_id": "NLP301-A",
+                        "state": said("auto select course to 18 credits")})["code"] == "NOT_REQUESTED"
+    assert tool(tools, "list_my_enrollments").invoke({})["total_credits"] == 3             # still enrolled
+    assert drop.invoke({"section_id": "NLP301-A", "state": said("drop nlp301-a")})["ok"] is True
+
+
+def test_drop_by_course_title():
+    drop = tool(make_student_tools(AMY), "drop_course")
+    assert drop.invoke({"section_id": "NLP301-A", "state": said("Drop Natural Language Processing")})["ok"]
+
+
+def test_grade_needs_student_and_grade_from_the_instructor():
+    grade = tool(make_instructor_tools(LIN), "set_grade")
+    args = {"section_id": "DB101-A", "student_id": "S003", "grade": "A"}
+    assert grade.invoke({**args, "state": said("Give everyone a good grade")})["code"] == "NOT_REQUESTED"
+    assert grade.invoke({**args, "state": said("Set S003 in DB101-A to B+")})["code"] == "NOT_REQUESTED"  # not A
+    assert grade.invoke({**args, "state": said("Show the roster of DB101-A", "Give S003 an A")})["ok"]
+
+
+def test_only_the_last_two_user_messages_count():
+    add = tool(make_student_tools(AMY), "add_course")
+    old = said("Find web programming", "thanks", "auto select course to 18 credits")
+    assert add.invoke({"section_id": "WEB110-A", "state": old})["code"] == "NOT_REQUESTED"
+
+
+# ---------------------------------------------------------------- choosing a section by its letter
+def test_resolve_choice():
+    from app.agent.guards import resolve_choice
+    opts = [{"section_id": "DB101-A"}, {"section_id": "DB101-B"}]
+    for text in ("B", "b", "section B", "I'll take B please", "db101-b", "B."):
+        assert resolve_choice(text, opts) == "DB101-B", text
+    for text in ("not B", "What time is B?", "A or B", "the Monday one", "C", "both"):
+        assert resolve_choice(text, opts) is None, text
+
+
+def test_model_passing_only_the_letter_still_adds_the_right_section():
+    from langchain_core.messages import AIMessage, ToolMessage
+    add = tool(make_student_tools(AMY), "add_course")
+    question = add.invoke({"section_id": "DB101-A", "state": said("Add Database Systems")})
+    assert question["code"] == "NEED_USER_CHOICE"
+    import json
+    history = [HumanMessage(content="Add Database Systems"),
+               AIMessage(content="", tool_calls=[{"name": "add_course", "args": {"section_id": "DB101-A"}, "id": "c1"}]),
+               ToolMessage(content=json.dumps(question), name="add_course", tool_call_id="c1"),
+               AIMessage(content="This course has several sections..."),
+               HumanMessage(content="b")]
+    r = add.invoke({"section_id": "B", "state": {"messages": history}})
+    assert r["ok"] is True and r["section_id"] == "DB101-B"
+
+
+# ---------------------------------------------------------------- suggest_courses
+def test_suggest_courses_lists_only_what_fits():
+    r = tool(make_student_tools(AMY), "suggest_courses").invoke({})
+    ids = {s["section_id"] for s in r["sections"]}
+    assert r["current_credits"] == 3 and r["remaining_credits"] == 15
+    assert "NLP301-A" not in ids                     # already taken (and full)
+    assert "ST150-A" in ids and "DB101-A" in ids     # Wed 16-18 does not touch NLP301-A Wed 09-12
+    assert tool(make_student_tools(AMY), "list_my_enrollments").invoke({})["total_credits"] == 3   # read-only
+
+
+def test_suggest_courses_respects_the_credit_limit():
+    ben = Principal(user_id=2, role="student", name="Ben", student_id="S002")    # 16 credits in the seed
+    r = tool(make_student_tools(ben), "suggest_courses").invoke({})
+    assert r["remaining_credits"] == 2
+    assert {s["credits"] for s in r["sections"]} <= {2}

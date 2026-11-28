@@ -85,6 +85,13 @@ def search_sections(keyword: str = "") -> list[dict]:
         )
 
 
+def sections_of_course(course_id: str) -> list[dict]:
+    """All sections of one course this term."""
+    with pool.connection() as conn:
+        return _sections(conn, "s.term = %(term)s AND s.course_id = %(cid)s",
+                         {"term": CURRENT_TERM, "cid": (course_id or "").strip().upper()})
+
+
 def known_ids() -> set[str]:
     """Every real section ID and course ID (used to catch IDs the model made up)."""
     with pool.connection() as conn:
@@ -118,6 +125,37 @@ def get_enrollments(principal: Principal) -> dict:
     for s in sections:
         s["grade"] = grades.get(s["section_id"])
     return {"term": CURRENT_TERM, "total_credits": total, "max_credits": MAX_CREDITS, "sections": sections}
+
+
+def suggest_sections(principal: Principal) -> dict:
+    """Read-only: sections the student could still add one at a time (same rules as add_enrollment:
+    not the same course, credits fit, no time overlap, not full). Nothing is added here."""
+    if principal.role != "student":
+        return {"ok": False, "code": "FORBIDDEN"}
+    sid = principal.student_id
+    with pool.connection() as conn:
+        current = _credits(conn, sid)
+        remaining = MAX_CREDITS - current
+        rows = _sections(
+            conn,
+            """s.term = %(term)s
+               AND c.credits <= %(remaining)s
+               AND s.course_id NOT IN (
+                   SELECT s2.course_id FROM enrollments e2 JOIN sections s2 ON s2.section_id = e2.section_id
+                   WHERE e2.student_id = %(sid)s AND s2.term = %(term)s)
+               AND (SELECT count(*) FROM enrollments e3 WHERE e3.section_id = s.section_id) < s.capacity
+               AND NOT EXISTS (
+                   SELECT 1 FROM schedules new_sc
+                   JOIN schedules old_sc ON old_sc.day_of_week = new_sc.day_of_week
+                                        AND new_sc.start_time < old_sc.end_time
+                                        AND old_sc.start_time < new_sc.end_time
+                   JOIN enrollments e4 ON e4.section_id = old_sc.section_id
+                   JOIN sections s4    ON s4.section_id = e4.section_id
+                   WHERE new_sc.section_id = s.section_id AND e4.student_id = %(sid)s AND s4.term = %(term)s)""",
+            {"term": CURRENT_TERM, "remaining": remaining, "sid": sid},
+        )
+    return {"ok": True, "current_credits": current, "max_credits": MAX_CREDITS,
+            "remaining_credits": remaining, "sections": rows}
 
 
 def add_enrollment(principal: Principal, section_id: str) -> dict:

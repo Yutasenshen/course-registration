@@ -245,3 +245,50 @@ def test_read_reply_uses_only_returned_columns():
     text = describe_read("query_catalog", {"ok": True, "rows": [
         {"section_id": "SE230-A", "title": "Software Engineering", "credits": 2}]})
     assert text == "Here is what I found:\n• SE230-A Software Engineering (2 credits)"   # no time, no seats
+
+
+# ---------------------------------------------------------------- letter choice, guards, suggestions (whole graph)
+def test_letter_after_the_question_adds_without_the_model():
+    """'Add Database Systems' -> which one? -> 'B': the second turn needs no model reply at all."""
+    run("Add Database Systems", [add_call("DB101-A")], user_id=920)          # model guesses -> question
+    msgs = run("B", [], user_id=920)                                         # no scripted reply available
+    assert msgs[-1].content.startswith("Registration confirmed: DB101-B Database Systems")
+
+
+def test_question_text_mentions_the_letters():
+    msgs = run("Add Database Systems", [add_call("DB101-A")], user_id=921)
+    assert "just the letter (A or B)" in msgs[-1].content
+
+
+def test_other_replies_to_the_question_go_to_the_model():
+    run("Add Database Systems", [add_call("DB101-A")], user_id=922)
+    msgs = run("What time is B?", [AIMessage(content="DB101-B meets Wed 13:00-16:00.")], user_id=922)
+    assert msgs[-1].content == "DB101-B meets Wed 13:00-16:00."             # time came from the options
+
+
+def test_auto_select_changes_nothing():
+    """Seen with Llama 3.2 3B: add_course + drop_course for 'auto select course to 18 credits'."""
+    both = AIMessage(content="", tool_calls=[
+        {"name": "add_course", "args": {"section_id": "WEB110-A"}, "id": "a1"},
+        {"name": "drop_course", "args": {"section_id": "NLP301-A"}, "id": "d1"}])
+    reply = run("auto select course to 18 credits", [both], user_id=923)[-1].content
+    assert "I did not add anything" in reply and "I did not drop anything" in reply
+    assert "Registration confirmed" not in reply and "Dropped" not in reply
+    from app import registration_service as svc
+    amy = Principal(user_id=923, role="student", name="Amy", student_id="S001")
+    assert [s["section_id"] for s in svc.get_enrollments(amy)["sections"]] == ["NLP301-A"]
+
+
+def test_suggestions_are_shown_when_a_guessed_add_is_blocked():
+    step = AIMessage(content="", tool_calls=[
+        {"name": "suggest_courses", "args": {}, "id": "s1"},
+        {"name": "add_course", "args": {"section_id": "WEB110-A"}, "id": "a1"}])
+    reply = run("Pick courses for me until I have 18 credits", [step], user_id=924)[-1].content
+    assert reply.startswith("You have 3 / 18 credits, so 15 credits are left.")
+    assert "WEB110-A" in reply and "Registration confirmed" not in reply
+
+
+def test_suggest_courses_reply():
+    step = AIMessage(content="", tool_calls=[{"name": "suggest_courses", "args": {}, "id": "s1"}])
+    reply = run("What can I still take?", [step], user_id=925)[-1].content
+    assert "These sections fit your current schedule" in reply and "I will not add any of them" in reply

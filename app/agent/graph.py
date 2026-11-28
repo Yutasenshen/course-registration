@@ -4,6 +4,7 @@ plus one deterministic check node:
     START -> assistant --tool calls--> tools --write tools--------> confirm -> END  (fixed reply, no LLM)
                                              --read tools, all ok---> answer  -> END  (fixed reply, no LLM)
                                              --a read tool failed---> assistant       (sees the error, may retry)
+    START -> direct_choice -> tools -> confirm   when the user answers our "which one?" with "B" or "DB101-B"
                        --final answer--> verify --problem (first time)--> assistant
                                                 --problem again---------> fixed "no change" reply -> END
                                                 --OK--------------------> END
@@ -19,6 +20,7 @@ search / catalog / schedule / roster tools `answer` lists the tool result in fix
 the 3B model invented times and seats, or called search results "your schedule", when it phrased
 those answers itself. The model still reads the question and chooses the tool and its arguments.
 """
+import json
 import re
 
 import httpx
@@ -31,6 +33,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from ollama import ResponseError
 
 from app import registration_service as svc
+from app.agent.guards import pending_choice, recent_user_texts, resolve_choice
 from app.agent.prompts import system_prompt
 from app.agent.replies import WRITE_TOOLS, read_reply, reply_for
 from app.agent.tools import make_tools
@@ -200,9 +203,35 @@ def _after_tools(state: MessagesState) -> str:
     return "assistant"           # a tool failed: the model sees the error and may retry
 
 
+def _blocked(m) -> bool:
+    try:
+        r = json.loads(m.content) if isinstance(m.content, str) else m.content
+    except json.JSONDecodeError:
+        return False
+    return isinstance(r, dict) and r.get("code") == "NOT_REQUESTED"
+
+
 def confirm(state: MessagesState):
-    writes = [m for m in _last_tool_step(state["messages"]) if m.name in WRITE_TOOLS]
+    step = _last_tool_step(state["messages"])
+    writes = [m for m in step if m.name in WRITE_TOOLS]
+    reads = [m for m in step if m.name not in WRITE_TOOLS]
+    if reads and all(_blocked(m) for m in writes):
+        # e.g. "pick courses for me": suggest_courses + an unrequested add_course in one step.
+        # Nothing was written, so show the read result rather than "I did not add anything".
+        shown = read_reply(reads)
+        if shown:
+            return {"messages": [AIMessage(content=shown)]}
     return {"messages": [AIMessage(content=reply_for(writes))]}
+
+
+DIRECT_CALL_ID = "direct-choice"
+
+
+def _chosen_section(messages: list) -> str | None:
+    """After "several sections, which one?", the user's reply "B" / "DB101-B please" -> 'DB101-B'."""
+    texts = recent_user_texts(messages, 1)
+    options = pending_choice(messages)
+    return resolve_choice(texts[0], options) if texts and options else None
 
 
 def build_agent(principal: Principal, llm=None):
@@ -216,10 +245,24 @@ def build_agent(principal: Principal, llm=None):
     def assistant(state: MessagesState):
         return {"messages": [model.invoke([system] + _context(state["messages"]))]}
 
+    def route_start(state: MessagesState) -> str:
+        if principal.role == "student" and _chosen_section(state["messages"]):
+            return "direct_choice"
+        return "assistant"
+
+    def direct_choice(state: MessagesState):
+        """The answer to our own "which one?" question is unambiguous: call add_course without the model.
+        add_course still runs every check (guards + registration_service), exactly as for the model."""
+        sec = _chosen_section(state["messages"])
+        call = {"name": "add_course", "args": {"section_id": sec}, "id": DIRECT_CALL_ID, "type": "tool_call"}
+        return {"messages": [AIMessage(content="", tool_calls=[call], name="direct_choice")]}
+
     builder = StateGraph(MessagesState)
     builder.add_node("assistant", assistant)
     builder.add_node("tools", ToolNode(tools))
-    builder.add_edge(START, "assistant")
+    builder.add_node("direct_choice", direct_choice)
+    builder.add_conditional_edges(START, route_start, ["assistant", "direct_choice"])
+    builder.add_edge("direct_choice", "tools")
     builder.add_node("verify", verify)
     builder.add_node("confirm", confirm)
 

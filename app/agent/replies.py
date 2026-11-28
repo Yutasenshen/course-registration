@@ -13,7 +13,7 @@ import re
 
 WRITE_TOOLS = {"add_course", "drop_course", "set_grade"}
 READ_TOOLS = {"search_courses", "get_section_schedule", "query_catalog",
-              "list_my_enrollments", "list_my_sections", "list_roster"}
+              "list_my_enrollments", "list_my_sections", "list_roster", "suggest_courses"}
 _DAYS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
@@ -82,6 +82,15 @@ def describe_read(tool_name: str, r) -> str | None:
         if not r["sections"]:
             return "You are not enrolled in any section this term. " + total
         return "You are enrolled in:\n" + "\n".join(_brief_line(s) for s in r["sections"]) + "\n" + total
+    if tool_name == "suggest_courses" and isinstance(r, dict) and "sections" in r:
+        have = f"You have {r.get('current_credits')} / {r.get('max_credits')} credits"
+        if not r["sections"]:
+            return (have + ". No other section fits: the rest overlap your schedule, are full, "
+                    "or have too many credits.")
+        return (have + f", so {r.get('remaining_credits')} credits are left. "
+                "These sections fit your current schedule:\n" + "\n".join(_brief_line(s) for s in r["sections"])
+                + "\nEach one fits on its own; two of them may still overlap each other. "
+                  "I will not add any of them unless you ask.")
     if tool_name == "list_roster" and isinstance(r, dict) and "students" in r:
         head = f"{r.get('section_id')} {r.get('title', '')}".strip()
         if not r["students"]:
@@ -112,9 +121,18 @@ def _reason(r: dict) -> str:
 def describe(tool_name: str, r: dict) -> str:
     if r.get("code") == "NEED_USER_CHOICE":
         lines = [f"• {o['section_id']} {o['title']}: {o['time']} (seats {o['seats']})" for o in r["options"]]
+        letters = [o["section_id"].rsplit("-", 1)[-1] for o in r["options"] if "-" in o["section_id"]]
+        how = (f"just the letter ({' or '.join(letters)}) or the section ID, e.g. {r['options'][0]['section_id']}."
+               if letters else f"the section ID, e.g. {r['options'][0]['section_id']}.")
         return ("This course has several sections:\n" + "\n".join(lines)
-                + "\nWhich one would you like? Please type the section ID, e.g. "
-                + r["options"][0]["section_id"] + ".")
+                + "\nWhich one would you like? Type " + how)
+    if r.get("code") == "NOT_REQUESTED":
+        return {
+            "add": "I did not add anything. Tell me which course you want, for example: Add WEB110-A. "
+                   "To see what still fits your schedule, ask: What can I still take?",
+            "drop": "I did not drop anything. To drop a course, type its section ID, for example: Drop DB101-A.",
+        }.get(r.get("action"), "I did not change any grade. Tell me the section, the student ID and the "
+                               "grade, for example: Set S003 in DB101-A to B+.")
     if tool_name == "add_course":
         if r.get("ok"):
             return (f"Registration confirmed: {r['section_id']} {r.get('title', '')}. "
@@ -140,12 +158,14 @@ def reply_for(tool_messages: list) -> str:
             result = json.loads(m.content) if isinstance(m.content, str) else m.content
         except json.JSONDecodeError:
             result = {"ok": False, "message": str(m.content)}
-        parts.append(describe(m.name, result if isinstance(result, dict) else {}))
+        text = describe(m.name, result if isinstance(result, dict) else {})
+        if text not in parts:                       # e.g. two blocked drops -> one line
+            parts.append(text)
     return "\n".join(parts)
 
 
 _SECTION_ID = re.compile(r"\b[A-Z]{2,5}\d{3}-[A-Z]\b")
-_CATALOG_TOOLS = {"search_courses", "get_section_schedule", "query_catalog"}
+_CATALOG_TOOLS = {"search_courses", "get_section_schedule", "query_catalog", "suggest_courses"}
 
 
 def read_reply(tool_messages: list, student: bool = True) -> str | None:
