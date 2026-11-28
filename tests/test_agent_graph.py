@@ -161,13 +161,26 @@ def test_unsupported_facts():
     assert graph.unsupported_facts("You have 3 / 18 credits.", msgs) == []          # not a seat count
 
 
-def test_invented_times_are_sent_back_then_replaced():
+def test_invented_times_are_replaced_by_the_tool_result():
     """Seen with Llama 3.2 3B: the tool returned no times, the answer invented 'Thu 14:00-17:00, 1/30 seats'."""
     invented = AIMessage(content="SE230-A Software Engineering - 1/30 seats, Thu 14:00-17:00")
-    msgs = run("Which courses have 2 credits?", [catalog_call(TWO_CREDITS), invented, invented], user_id=910)
+    # Only two scripted replies: a retry would need a third and fail the test.
+    msgs = run("Which courses have 2 credits?", [catalog_call(TWO_CREDITS), invented], user_id=910)
+    answer = msgs[-1].content
+    assert answer.startswith("Here is what I found:")
+    assert "SE230-A Software Engineering (2 credits)" in answer and "ST150-A Statistics (2 credits)" in answer
+    assert "14:00" not in answer and "1/30" not in answer
+    assert not any(isinstance(m, HumanMessage) and m.name == graph.CHECK_NAME for m in msgs)
+
+
+def test_invented_times_without_a_usable_result_retry_then_unsure():
+    invented = AIMessage(content="On Friday: CN220-A at 08:00-10:00.")
+    msgs = run("What is taught on Friday?", [catalog_call("What is taught on Friday?"), invented, invented],
+               user_id=913)                                    # the tool rejected the "SQL": nothing to show
     checks = [m for m in msgs if isinstance(m, HumanMessage) and m.name == graph.CHECK_NAME]
-    assert len(checks) == 1 and "14:00" in checks[0].content and "1/30" in checks[0].content
-    assert msgs[-1].content == graph.UNSURE_REPLY          # second time: no false details shown
+    assert len(checks) == 1 and "08:00" in checks[0].content
+    assert "get_section_schedule" not in checks[0].content     # do not send the model to unrelated tools
+    assert msgs[-1].content == graph.UNSURE_REPLY
 
 
 def test_answer_without_invented_details_passes():
@@ -186,3 +199,35 @@ def test_times_from_the_tool_are_allowed():
         AIMessage(content="DB101-A meets Mon 09:00-12:00 (seats 1/40)."),
     ], user_id=912)
     assert msgs[-1].content == "DB101-A meets Mon 09:00-12:00 (seats 1/40)."
+
+
+# ---------------------------------------------------------------- fixed read replies (replies.describe_read)
+def test_read_reply_formats():
+    from app.agent.replies import describe_read
+    brief = {"section_id": "DB101-A", "title": "Database Systems", "credits": 3, "instructor": "Dr. Lin",
+             "time": "Mon 09:00-12:00", "seats": "1/40"}
+    line = "• DB101-A Database Systems: Mon 09:00-12:00 (3 credits, seats 1/40, Dr. Lin)"
+    assert describe_read("search_courses", [brief]) == "Here is what I found:\n" + line
+    assert describe_read("get_section_schedule", brief) == "Here is what I found:\n" + line
+    assert describe_read("list_my_sections", []) == "I found no matching course sections."
+    assert describe_read("list_my_enrollments", {"total_credits": 3, "max_credits": 18, "sections": [brief]}) == (
+        "You are enrolled in:\n" + line + "\nTotal: 3 / 18 credits.")
+    assert describe_read("list_roster", {"section_id": "DB101-A", "title": "Database Systems",
+                                         "students": [{"student_id": "S003", "name": "Cathy", "grade": None}]}) == (
+        "Students in DB101-A Database Systems:\n• S003 Cathy (grade: not set)")
+    rows = [{"section_id": "AI201-A", "title": "Artificial Intelligence", "day_of_week": 1,
+             "start_time": "10:00", "end_time": "12:00"},
+            {"section_id": "AI201-A", "title": "Artificial Intelligence", "day_of_week": 4,
+             "start_time": "10:00", "end_time": "11:00"}]
+    assert describe_read("query_catalog", {"ok": True, "rows": rows}) == (
+        "Here is what I found:\n• AI201-A Artificial Intelligence: Mon 10:00-12:00, Thu 10:00-11:00")
+    assert describe_read("query_catalog", {"ok": True, "rows": []}).startswith("No course")
+    assert describe_read("query_catalog", {"ok": False, "code": "REJECTED_SQL"}) is None
+    assert describe_read("search_courses", {"ok": False, "code": "NO_MATCH"}) is None
+
+
+def test_read_reply_uses_only_returned_columns():
+    from app.agent.replies import describe_read
+    text = describe_read("query_catalog", {"ok": True, "rows": [
+        {"section_id": "SE230-A", "title": "Software Engineering", "credits": 2}]})
+    assert text == "Here is what I found:\n• SE230-A Software Engineering (2 credits)"   # no time, no seats

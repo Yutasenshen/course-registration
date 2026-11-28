@@ -3,13 +3,17 @@ plus one deterministic check node:
 
     START -> assistant --tool calls--> tools --read tools--> assistant
                                              --write tools-> confirm -> END   (fixed reply, no LLM)
-                       --final answer--> verify --problem (first time)--> assistant
+                       --final answer--> verify --only invented times/seats--> answer built from the
+                                                                                tool result -> END
+                                                --problem (first time)--> assistant
                                                 --problem again---------> fixed "no change" reply -> END
                                                 --OK--------------------> END
 
-verify catches the two lies a 3B model tells most often:
+verify catches the lies a 3B model tells most often:
   1. invented IDs ("SE201-A" for SE230-A): every ID is checked against the database;
-  2. "You have added WEB110-A" when add_course was never called this turn.
+  2. "You have added WEB110-A" when add_course was never called this turn;
+  3. invented times / seats ("Thu 14:00-17:00, 1/30 seats" when the tool returned no times):
+     the reply is replaced by this turn's tool result in fixed words (replies.read_fallback).
 After add/drop/grade, `confirm` states the database result in fixed words (replies.py).
 """
 import re
@@ -25,7 +29,7 @@ from ollama import ResponseError
 
 from app import registration_service as svc
 from app.agent.prompts import system_prompt
-from app.agent.replies import WRITE_TOOLS, reply_for
+from app.agent.replies import WRITE_TOOLS, read_fallback, reply_for
 from app.agent.tools import make_tools
 from app.auth import Principal
 from app.config import OLLAMA_BASE_URL, OLLAMA_KEEP_ALIVE, OLLAMA_MODEL, OLLAMA_NUM_PREDICT
@@ -156,10 +160,17 @@ def verify(state: MessagesState):
     invented = unsupported_facts(text, messages)
     if invented:
         problems.append(f"these times / seat numbers are not in any tool result: {', '.join(invented)}. "
-                        "Only state times and seats exactly as a tool returned them. If you need them, "
-                        "call get_section_schedule or search_courses; otherwise leave them out")
+                        "Only state times and seats exactly as a tool returned them; leave out any that "
+                        "no tool returned")
     if not problems:
         return {}
+    if invented and not bad and not claimed:
+        # Only invented details: answer from this turn's own tool result instead of asking the model
+        # again (in tests the retry invented details again and cost two more model calls).
+        tool_results = [m for m in _this_turn(messages) if isinstance(m, ToolMessage)]
+        fixed = read_fallback(tool_results)
+        if fixed:
+            return {"messages": [AIMessage(content=fixed)]}
     if _already_checked(messages):
         # Second failure in one turn: never show a false answer.
         # Wrong IDs or a false claim -> "nothing changed"; only unconfirmed times/seats -> "could not confirm".
