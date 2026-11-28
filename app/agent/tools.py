@@ -11,7 +11,7 @@ from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
 from app import registration_service as svc
-from app.agent.text_to_sql import CATALOG_COLUMNS, run_catalog_query
+from app.agent.text_to_sql import CATALOG_COLUMNS, EXAMPLE_SQL, run_catalog_query
 from app.auth import Principal
 
 DAYS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -77,7 +77,8 @@ def get_section_schedule(section_id: str) -> dict:
     "Run ONE read-only PostgreSQL SELECT on the view course_catalog("
     + CATALOG_COLUMNS + "). One row per class meeting. Use it for catalog questions such as "
     "'Which courses have 3 credits?' or 'What is taught on Friday?'. No other tables exist for you. "
-    "Always include section_id and title in the SELECT list."
+    "The sql argument must be SQL, never the user's question. Example for 'What is taught on Friday?': "
+    + EXAMPLE_SQL + ". Always include section_id and title in the SELECT list."
 ))
 def query_catalog(sql: str) -> dict:
     return run_catalog_query(sql)

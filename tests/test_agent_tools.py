@@ -72,3 +72,21 @@ def test_add_course_needs_the_users_choice():
     assert r["ok"] is True
     # the model never sees the injected state argument
     assert "state" not in add.args
+
+
+def test_question_instead_of_sql_gets_an_example():
+    """Seen with Llama 3.2 3B: query_catalog(sql="What is taught on Friday?")."""
+    r = run_catalog_query("What is taught on Friday?")
+    assert r["code"] == "REJECTED_SQL"
+    assert "not a question" in r["message"] and "day_of_week = 5" in r["message"]
+
+
+def test_sql_error_gets_an_example():
+    r = run_catalog_query("SELECT section_id FROM course_catalog WHERE day_of_week = 'Friday'")
+    assert r["code"] == "SQL_ERROR" and "5=Fri" in r["message"]
+
+
+def test_example_sql_in_the_hint_is_valid():
+    from app.agent.text_to_sql import EXAMPLE_SQL
+    r = run_catalog_query(EXAMPLE_SQL)
+    assert r["ok"] and {row["section_id"] for row in r["rows"]} == {"CN220-A", "SE230-A"}

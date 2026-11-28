@@ -44,6 +44,13 @@ CLAIM_RE = re.compile(
 )
 NO_CHANGE_REPLY = ("Sorry, I did not make any change. Tell me the section ID (for example WEB110-A) "
                    "and I will try again, or use the Add / Drop buttons.")
+# Times ("9:00", "14:00") and seat counts ("1/30 seats", "seats 1/40") in an answer must come
+# from a tool result: Llama 3.2 3B was seen inventing "Thu 14:00-17:00, 1/30 seats" for SE230-A.
+TIME_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+SEATS_RE = re.compile(r"\b(\d+)\s*/\s*(\d+)(?=\s*(?:seats?|places?)\b)|\bseats?\W{0,3}(\d+)\s*/\s*(\d+)",
+                      re.IGNORECASE)
+UNSURE_REPLY = ("Sorry, I could not confirm those details. Ask me about one section ID "
+                "(for example DB101-A), or use the course search on this page.")
 
 
 class AssistantUnavailable(RuntimeError):
@@ -83,6 +90,30 @@ def unknown_ids(text: str) -> list[str]:
     return sorted(found - svc.known_ids()) if found else []
 
 
+def _times(text: str) -> set[str]:
+    return {f"{int(h):02d}:{m}" for h, m in TIME_RE.findall(text or "")}
+
+
+def _seats(text: str) -> set[str]:
+    found = set()
+    for a, b, c, d in SEATS_RE.findall(text or ""):
+        found.add(f"{a or c}/{b or d}")
+    return found
+
+
+def unsupported_facts(text: str, messages: list) -> list[str]:
+    """Times and seat counts in the answer that no tool result (and no user message) contains."""
+    times, seats = _times(text), _seats(text)
+    if not times and not seats:
+        return []
+    sources = " ".join(
+        m.content for m in messages
+        if isinstance(m, (ToolMessage, HumanMessage)) and m.name != CHECK_NAME and isinstance(m.content, str)
+    )
+    known_seats = {s.replace(" ", "") for s in re.findall(r"\d+\s*/\s*\d+", sources)}
+    return sorted(times - _times(sources)) + sorted(seats - known_seats)
+
+
 def _this_turn(messages: list) -> list:
     """Messages after the user's latest real message."""
     for i in range(len(messages) - 1, -1, -1):
@@ -117,15 +148,23 @@ def verify(state: MessagesState):
     if bad:
         problems.append(f"these IDs do not exist: {', '.join(bad)}. Use section IDs exactly as they "
                         "appear in tool results")
-    if claims_unmade_change(text, messages):
+    claimed = claims_unmade_change(text, messages)
+    if claimed:
         problems.append("you said something was added, dropped or graded, but you did not call "
                         "add_course, drop_course or set_grade in this turn, so NOTHING changed. "
                         "If the user asked for a change, call the tool now (search_courses first if needed)")
+    invented = unsupported_facts(text, messages)
+    if invented:
+        problems.append(f"these times / seat numbers are not in any tool result: {', '.join(invented)}. "
+                        "Only state times and seats exactly as a tool returned them. If you need them, "
+                        "call get_section_schedule or search_courses; otherwise leave them out")
     if not problems:
         return {}
     if _already_checked(messages):
-        # Second failure in one turn: do not show a false answer, say plainly that nothing changed.
-        return {"messages": [AIMessage(content=NO_CHANGE_REPLY)]}
+        # Second failure in one turn: never show a false answer.
+        # Wrong IDs or a false claim -> "nothing changed"; only unconfirmed times/seats -> "could not confirm".
+        reply = UNSURE_REPLY if (invented and not bad and not claimed) else NO_CHANGE_REPLY
+        return {"messages": [AIMessage(content=reply)]}
     note = "Check failed: " + "; ".join(problems) + ". Do not mention this check to the user."
     return {"messages": [HumanMessage(content=note, name=CHECK_NAME)]}
 

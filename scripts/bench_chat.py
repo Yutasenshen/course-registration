@@ -34,6 +34,7 @@ Plain ASCII output on purpose (Windows cp950 consoles).
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -74,15 +75,31 @@ CHECKS = {
 }
 
 
-def check_answer(prompt: str, answer: str) -> tuple[bool, str]:
-    rule = CHECKS.get(prompt)
-    if not rule:
-        return True, ""
+_TIME = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+_SEATS = re.compile(r"\b(\d+)\s*/\s*(\d+)(?=\s*(?:seats?|places?)\b)|\bseats?\W{0,3}(\d+)\s*/\s*(\d+)", re.I)
+
+
+def invented_details(answer: str, sources: str) -> list[str]:
+    """Times / seat counts in the reply that appear in no tool result or user message so far.
+    Written separately from app/agent/graph.py on purpose: the bench should not trust the code it measures."""
+    times = {f"{int(h):02d}:{m}" for h, m in _TIME.findall(answer or "")}
+    seats = {f"{a or c}/{b or d}" for a, b, c, d in _SEATS.findall(answer or "")}
+    known_t = {f"{int(h):02d}:{m}" for h, m in _TIME.findall(sources)}
+    known_s = {x.replace(" ", "") for x in re.findall(r"\d+\s*/\s*\d+", sources)}
+    return sorted(times - known_t) + sorted(seats - known_s)
+
+
+def check_answer(prompt: str, answer: str, sources: str | None = None) -> tuple[bool, str]:
+    """sources: text of all tool results and user messages so far (None = skip the invented-details check)."""
+    rule = CHECKS.get(prompt, {})
     low = (answer or "").lower()
     missing = [" / ".join(g) for g in rule.get("all", []) if not any(x.lower() in low for x in g)]
     bad = [x for x in rule.get("not", []) if x.lower() in low]
-    why = "; ".join(([f"missing {', '.join(missing)}"] if missing else []) + ([f"says {', '.join(bad)}"] if bad else []))
-    return not missing and not bad, why
+    invented = invented_details(answer, sources) if sources is not None else []
+    why = "; ".join(([f"missing {', '.join(missing)}"] if missing else [])
+                    + ([f"says {', '.join(bad)}"] if bad else [])
+                    + ([f"invented {', '.join(invented)}"] if invented else []))
+    return not missing and not bad and not invented, why
 
 
 def use_full_history(graph) -> None:
@@ -174,7 +191,8 @@ def llm_stats(msg) -> dict | None:
 
 
 # ---------------------------------------------------------------- one message
-def run_prompt(graph, principal, text: str, config: dict) -> dict:
+def run_prompt(graph, principal, text: str, config: dict, sources: list[str] | None = None) -> dict:
+    """sources: tool results and user messages of this conversation so far (updated in place)."""
     from langchain_core.messages import AIMessage, HumanMessage
     from langgraph.errors import GraphRecursionError
 
@@ -214,12 +232,15 @@ def run_prompt(graph, principal, text: str, config: dict) -> dict:
                         if rec is None:
                             rec = {"tool": m.name, "args": None, "result": None}
                             tool_io.append(rec)
-                        rec["result"] = content[:400]
+                        rec["result"] = content[:4000]
             last = now
     except GraphRecursionError:
         answer = "(recursion limit reached)"
     total = time.perf_counter() - t0
-    ok, why = check_answer(text, answer)
+    if sources is not None:
+        sources.append(text)
+        sources += [io["result"] or "" for io in tool_io]
+    ok, why = check_answer(text, answer, " ".join(sources) if sources is not None else None)
     return {
         "prompt": text,
         "total_s": round(total, 3),
@@ -405,10 +426,10 @@ def main() -> int:
                 print(f"== {gpu}")
             print(f"== Run {rep + 1}/{args.repeat}")
             cfg = {"configurable": {"thread_id": f"bench-{int(time.time())}-{rep}"}, "recursion_limit": 16}
-            runs = []
+            runs, sources = [], []
             for text in PROMPTS:
                 print(f"   ... {text}", flush=True)
-                runs.append(run_prompt(graph, principal, text, cfg))
+                runs.append(run_prompt(graph, principal, text, cfg, sources))
             reps.append(runs)
     finally:
         pool.close()

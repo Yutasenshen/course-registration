@@ -141,3 +141,48 @@ def test_model_does_not_see_old_tool_results():
     assert not any(isinstance(m, ToolMessage) for m in seen)
     assert any(m.content.startswith("Registration confirmed: DB101-A") for m in seen)   # earlier answer kept
     assert any(isinstance(m, ToolMessage) for m in out["messages"])                     # full state still stored
+
+
+# ---------------------------------------------------------------- invented times / seats
+def catalog_call(sql):
+    return AIMessage(content="", tool_calls=[{"name": "query_catalog", "args": {"sql": sql}, "id": "q1"}])
+
+
+TWO_CREDITS = "SELECT section_id, title, credits FROM course_catalog WHERE credits = 2"
+
+
+def test_unsupported_facts():
+    from langchain_core.messages import ToolMessage
+    msgs = [HumanMessage(content="2 credits?"),
+            ToolMessage(content='{"rows": [{"section_id": "SE230-A", "time": "Fri 13:00-15:00", "seats": "0/45"}]}',
+                        name="search_courses", tool_call_id="x")]
+    assert graph.unsupported_facts("SE230-A meets Fri 13:00-15:00 (seats 0/45).", msgs) == []
+    assert graph.unsupported_facts("SE230-A meets 1:00-3:00, 1/30 seats", msgs) == ["01:00", "03:00", "1/30"]
+    assert graph.unsupported_facts("You have 3 / 18 credits.", msgs) == []          # not a seat count
+
+
+def test_invented_times_are_sent_back_then_replaced():
+    """Seen with Llama 3.2 3B: the tool returned no times, the answer invented 'Thu 14:00-17:00, 1/30 seats'."""
+    invented = AIMessage(content="SE230-A Software Engineering - 1/30 seats, Thu 14:00-17:00")
+    msgs = run("Which courses have 2 credits?", [catalog_call(TWO_CREDITS), invented, invented], user_id=910)
+    checks = [m for m in msgs if isinstance(m, HumanMessage) and m.name == graph.CHECK_NAME]
+    assert len(checks) == 1 and "14:00" in checks[0].content and "1/30" in checks[0].content
+    assert msgs[-1].content == graph.UNSURE_REPLY          # second time: no false details shown
+
+
+def test_answer_without_invented_details_passes():
+    msgs = run("Which courses have 2 credits?", [
+        catalog_call(TWO_CREDITS),
+        AIMessage(content="SE230-A Software Engineering and ST150-A Statistics have 2 credits."),
+    ], user_id=911)
+    assert msgs[-1].content.startswith("SE230-A Software Engineering")
+    assert not any(isinstance(m, HumanMessage) and m.name == graph.CHECK_NAME for m in msgs)
+
+
+def test_times_from_the_tool_are_allowed():
+    msgs = run("When is DB101-A?", [
+        AIMessage(content="", tool_calls=[{"name": "get_section_schedule", "args": {"section_id": "DB101-A"},
+                                           "id": "g1"}]),
+        AIMessage(content="DB101-A meets Mon 09:00-12:00 (seats 1/40)."),
+    ], user_id=912)
+    assert msgs[-1].content == "DB101-A meets Mon 09:00-12:00 (seats 1/40)."

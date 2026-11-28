@@ -20,6 +20,11 @@ ALLOWED_TABLES = {"course_catalog"}
 MAX_ROWS = 20
 CATALOG_COLUMNS = ("section_id, course_id, title, credits, term, capacity, instructor, "
                    "day_of_week (1=Mon..7=Sun), start_time, end_time, room")
+EXAMPLE_SQL = ("SELECT DISTINCT section_id, title, day_of_week, start_time, end_time "
+               "FROM course_catalog WHERE day_of_week = 5")
+# Added to every rejection: a 3B model fixes its call from an example, not from a parser message.
+HINT = (" Write ONE SQL SELECT on course_catalog, for example: " + EXAMPLE_SQL
+        + " . day_of_week is a number: 1=Mon 2=Tue 3=Wed 4=Thu 5=Fri 6=Sat 7=Sun.")
 
 
 class UnsafeQuery(ValueError):
@@ -29,6 +34,11 @@ class UnsafeQuery(ValueError):
 def validate_catalog_select(sql: str) -> str:
     """Return a safe, normalised SQL string or raise UnsafeQuery."""
     sql = (sql or "").strip().strip("`").removeprefix("sql").strip().rstrip(";")
+    first = sql.split(None, 1)[0].upper() if sql else ""
+    if first not in ("SELECT", "WITH"):
+        # Seen with Llama 3.2 3B: it passes the user's question ("What is taught on Friday?") as sql.
+        raise UnsafeQuery("The sql argument must be one SQL SELECT statement "
+                          "(not a question in words, not another SQL command).")
     try:
         statements = sqlglot.parse(sql, read="postgres")
     except sqlglot.errors.ParseError as e:
@@ -69,12 +79,12 @@ def run_catalog_query(sql: str) -> dict:
     try:
         safe_sql = validate_catalog_select(sql)
     except UnsafeQuery as e:
-        return {"ok": False, "code": "REJECTED_SQL", "message": str(e)}
+        return {"ok": False, "code": "REJECTED_SQL", "message": str(e) + HINT}
     try:
         with pool.connection() as conn, conn.transaction():
             conn.execute("SET TRANSACTION READ ONLY")
             conn.execute("SET LOCAL statement_timeout = '2s'")
             rows = conn.execute(safe_sql).fetchmany(MAX_ROWS)
     except Exception as e:  # sanitised: no stack trace or connection info to the LLM
-        return {"ok": False, "code": "SQL_ERROR", "message": str(e).splitlines()[0][:200]}
+        return {"ok": False, "code": "SQL_ERROR", "message": str(e).splitlines()[0][:200] + "." + HINT}
     return {"ok": True, "sql": safe_sql, "rows": [{k: _plain(v) for k, v in r.items()} for r in rows]}

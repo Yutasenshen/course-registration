@@ -78,7 +78,7 @@ Llama 3.2 3B 實測時會選錯班、編造課號、沒呼叫工具就說「已�
 | `mail/gmail_server.py` | MCP server：唯一的工具 `send_registration_email(event_id)`，收件人和內容由資料庫決定 |
 | `mail/notifier.py` | 背景程式：讀 `email_outbox`，透過 MCP 寄信並記錄結果 |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
-| `tests/` | 自動測試 45 項：API、選課規則、權限、Agent 防呆、寄信流程、送進模型的歷史修剪 |
+| `tests/` | 自動測試 52 項：API、選課規則、權限、Agent 防呆（含編造時間 / 名額）、寄信流程、送進模型的歷史修剪 |
 | `scripts/bench_chat.py` | 聊天速度量測：每句話各步驟的時間、呼叫的工具、token 數；`--compare` 比較兩次結果 |
 
 ## 第一次安裝（Windows，在 Git Bash 執行）
@@ -153,7 +153,7 @@ Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:800
 **自動測試**（會清空 `course_reg_test`，不會動到 `course_reg`）：
 
 ```bash
-pytest -v        # 應該是 45 passed
+pytest -v        # 應該是 52 passed
 ```
 
 **手動測試**（student1 登入，視窗 B、C 開著）：
