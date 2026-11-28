@@ -44,14 +44,19 @@
 Llama 3.2 3B 實測時會選錯班、編造課號、沒呼叫工具就說「已加選」。所以這些檢查寫在程式裡，不靠 prompt：
 
 ```
-使用者 → assistant（LLM 選工具）→ tools ─┬─ 查詢類 → assistant 整理回答 → verify → 回覆
-                                        └─ 加選 / 退選 / 改成績 → confirm（程式產生固定回覆）→ 回覆
+使用者 → assistant（LLM 理解問題、選工具和參數）→ tools ─┬─ 查詢類，成功 → answer（程式依查詢結果產生回覆）→ 回覆
+                                                    ├─ 查詢類，失敗 → assistant（看到錯誤訊息，可以重試）
+                                                    └─ 加選 / 退選 / 改成績 → confirm（程式產生固定回覆）→ 回覆
+LLM 沒有呼叫工具就直接回答時 → verify 檢查 → 回覆
 ```
 
 | 問題 | 擋法 | 位置 |
 | --- | --- | --- |
 | 使用者只說課名，模型自己挑一班加選 | 必須是使用者打出的班號，或該課只有一班；否則回 `NEED_USER_CHOICE` 請使用者選 | `app/agent/tools.py` |
 | 加退選結果講錯 | 加選 / 退選 / 改成績後的回覆由程式依資料庫結果產生 | `app/agent/replies.py` |
+| 查詢結果講錯（編造上課時間、名額，把搜尋結果說成「你有修」） | 查詢類工具的回覆也由程式依查詢結果產生，只列出工具回傳的欄位 | `app/agent/replies.py`、`graph.py` `answer` |
+| 把問句當成 SQL 傳給 `query_catalog`（`"What is taught on Friday?"`） | 錯誤訊息附上 SQL 範例和星期代號，模型可以在同一輪重試 | `app/agent/text_to_sql.py` |
+| 沒有用工具就說出時間、名額 | `verify` 檢查時間和名額必須出現在工具結果裡，否則退回一次，再錯就回固定的「無法確認」 | `app/agent/graph.py` `verify` |
 | 編造課號（SE201-A） | 回覆中的課號都要存在於資料庫，否則退回重寫一次 | `app/agent/graph.py` `verify` |
 | 沒呼叫工具就說「已加選」 | 這一輪沒有執行寫入工具就退回；再錯就改回「沒有做任何更動」 | `app/agent/graph.py` `verify` |
 
@@ -78,7 +83,7 @@ Llama 3.2 3B 實測時會選錯班、編造課號、沒呼叫工具就說「已�
 | `mail/gmail_server.py` | MCP server：唯一的工具 `send_registration_email(event_id)`，收件人和內容由資料庫決定 |
 | `mail/notifier.py` | 背景程式：讀 `email_outbox`，透過 MCP 寄信並記錄結果 |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
-| `tests/` | 自動測試 55 項：API、選課規則、權限、Agent 防呆（含編造時間 / 名額）、寄信流程、送進模型的歷史修剪 |
+| `tests/` | 自動測試 57 項：API、選課規則、權限、Agent 防呆（含編造時間 / 名額）、寄信流程、送進模型的歷史修剪 |
 | `scripts/bench_chat.py` | 聊天速度量測：每句話各步驟的時間、呼叫的工具、token 數；`--compare` 比較兩次結果 |
 
 ## 第一次安裝（Windows，在 Git Bash 執行）
@@ -153,7 +158,7 @@ Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:800
 **自動測試**（會清空 `course_reg_test`，不會動到 `course_reg`）：
 
 ```bash
-pytest -v        # 應該是 55 passed
+pytest -v        # 應該是 57 passed
 ```
 
 **手動測試**（student1 登入，視窗 B、C 開著）：

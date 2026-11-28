@@ -1,20 +1,23 @@
 """LangGraph ReAct agent (Lecture 01 pattern: assistant node + ToolNode + tools_condition)
 plus one deterministic check node:
 
-    START -> assistant --tool calls--> tools --read tools--> assistant
-                                             --write tools-> confirm -> END   (fixed reply, no LLM)
-                       --final answer--> verify --only invented times/seats--> answer built from the
-                                                                                tool result -> END
-                                                --problem (first time)--> assistant
+    START -> assistant --tool calls--> tools --write tools--------> confirm -> END  (fixed reply, no LLM)
+                                             --read tools, all ok---> answer  -> END  (fixed reply, no LLM)
+                                             --a read tool failed---> assistant       (sees the error, may retry)
+                       --final answer--> verify --problem (first time)--> assistant
                                                 --problem again---------> fixed "no change" reply -> END
                                                 --OK--------------------> END
 
 verify catches the lies a 3B model tells most often:
   1. invented IDs ("SE201-A" for SE230-A): every ID is checked against the database;
   2. "You have added WEB110-A" when add_course was never called this turn;
-  3. invented times / seats ("Thu 14:00-17:00, 1/30 seats" when the tool returned no times):
-     the reply is replaced by this turn's tool result in fixed words (replies.read_fallback).
-After add/drop/grade, `confirm` states the database result in fixed words (replies.py).
+  3. invented times / seats ("Thu 14:00-17:00, 1/30 seats" that no tool returned): sent back once,
+     then a fixed "could not confirm" reply. (Read-tool results never reach the model now, so this
+     only matters for answers written without a tool or after a failed tool call.)
+After add/drop/grade, `confirm` states the database result in fixed words (replies.py), and after
+search / catalog / schedule / roster tools `answer` lists the tool result in fixed words: in bench runs
+the 3B model invented times and seats, or called search results "your schedule", when it phrased
+those answers itself. The model still reads the question and chooses the tool and its arguments.
 """
 import re
 
@@ -29,7 +32,7 @@ from ollama import ResponseError
 
 from app import registration_service as svc
 from app.agent.prompts import system_prompt
-from app.agent.replies import WRITE_TOOLS, read_fallback, reply_for
+from app.agent.replies import WRITE_TOOLS, read_reply, reply_for
 from app.agent.tools import make_tools
 from app.auth import Principal
 from app.config import OLLAMA_BASE_URL, OLLAMA_KEEP_ALIVE, OLLAMA_MODEL, OLLAMA_NUM_PREDICT
@@ -164,13 +167,6 @@ def verify(state: MessagesState):
                         "no tool returned")
     if not problems:
         return {}
-    if invented and not bad and not claimed:
-        # Only invented details: answer from this turn's own tool result instead of asking the model
-        # again (in tests the retry invented details again and cost two more model calls).
-        tool_results = [m for m in _this_turn(messages) if isinstance(m, ToolMessage)]
-        fixed = read_fallback(tool_results)
-        if fixed:
-            return {"messages": [AIMessage(content=fixed)]}
     if _already_checked(messages):
         # Second failure in one turn: never show a false answer.
         # Wrong IDs or a false claim -> "nothing changed"; only unconfirmed times/seats -> "could not confirm".
@@ -196,7 +192,12 @@ def _last_tool_step(messages: list) -> list:
 
 
 def _after_tools(state: MessagesState) -> str:
-    return "confirm" if any(m.name in WRITE_TOOLS for m in _last_tool_step(state["messages"])) else "assistant"
+    step = _last_tool_step(state["messages"])
+    if any(m.name in WRITE_TOOLS for m in step):
+        return "confirm"
+    if read_reply(step) is not None:
+        return "answer"          # read results are shown in fixed words; no second model call
+    return "assistant"           # a tool failed: the model sees the error and may retry
 
 
 def confirm(state: MessagesState):
@@ -221,9 +222,16 @@ def build_agent(principal: Principal, llm=None):
     builder.add_edge(START, "assistant")
     builder.add_node("verify", verify)
     builder.add_node("confirm", confirm)
+
+    def answer(state: MessagesState):
+        step = _last_tool_step(state["messages"])
+        return {"messages": [AIMessage(content=read_reply(step, student=principal.role == "student"))]}
+
+    builder.add_node("answer", answer)
     builder.add_conditional_edges("assistant", tools_condition, {"tools": "tools", END: "verify"})
-    builder.add_conditional_edges("tools", _after_tools, ["assistant", "confirm"])
+    builder.add_conditional_edges("tools", _after_tools, ["assistant", "confirm", "answer"])
     builder.add_edge("confirm", END)
+    builder.add_edge("answer", END)
     builder.add_conditional_edges("verify", _after_verify, ["assistant", END])
     return builder.compile(checkpointer=_checkpointer)
 

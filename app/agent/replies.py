@@ -4,11 +4,12 @@ Write actions (add / drop / grade): after a write tool runs, the answer is built
 the tool's result instead of asking the LLM to phrase it. The reply can never claim success
 when the database says otherwise, and it saves one model call.
 
-Read tools (search, catalog, schedule, roster): the LLM phrases the answer, but when verify
-finds times or seat numbers that no tool returned, describe_read() lists the tool's own
-result instead (graph.verify). Only fields the tool returned are shown.
+Read tools (search, catalog, schedule, roster): the model chooses the tool and its arguments,
+then read_reply() lists the tool's result (graph `answer` node). Only fields the tool returned
+are shown, so the reply cannot contain invented times, seats or enrollments.
 """
 import json
+import re
 
 WRITE_TOOLS = {"add_course", "drop_course", "set_grade"}
 READ_TOOLS = {"search_courses", "get_section_schedule", "query_catalog",
@@ -90,21 +91,6 @@ def describe_read(tool_name: str, r) -> str | None:
     return None
 
 
-def read_fallback(tool_messages: list) -> str | None:
-    """Fixed answer from the LAST successful read-tool result in tool_messages (newest wins)."""
-    for m in reversed(tool_messages):
-        if m.name not in READ_TOOLS:
-            continue
-        try:
-            result = json.loads(m.content) if isinstance(m.content, str) else m.content
-        except json.JSONDecodeError:
-            continue
-        text = describe_read(m.name, result)
-        if text:
-            return text
-    return None
-
-
 def _reason(r: dict) -> str:
     code = r.get("code")
     if code == "CREDIT_LIMIT":
@@ -156,3 +142,32 @@ def reply_for(tool_messages: list) -> str:
             result = {"ok": False, "message": str(m.content)}
         parts.append(describe(m.name, result if isinstance(result, dict) else {}))
     return "\n".join(parts)
+
+
+_SECTION_ID = re.compile(r"\b[A-Z]{2,5}\d{3}-[A-Z]\b")
+_CATALOG_TOOLS = {"search_courses", "get_section_schedule", "query_catalog"}
+
+
+def read_reply(tool_messages: list, student: bool = True) -> str | None:
+    """The answer for a tool step that only ran read tools: every result in fixed words.
+    None if any of them failed (the model then sees the error and can retry, e.g. fix its SQL)."""
+    parts, names = [], set()
+    for m in tool_messages:
+        if m.name not in READ_TOOLS:
+            return None
+        try:
+            result = json.loads(m.content) if isinstance(m.content, str) else m.content
+        except json.JSONDecodeError:
+            return None
+        text = describe_read(m.name, result)
+        if text is None:
+            return None
+        parts.append(text)
+        names.add(m.name)
+    if not parts:
+        return None
+    reply = "\n\n".join(parts)
+    first = _SECTION_ID.search(reply)
+    if student and first and names & _CATALOG_TOOLS:
+        reply += f"\nTo add one, tell me its section ID (for example {first.group(0)})."
+    return reply

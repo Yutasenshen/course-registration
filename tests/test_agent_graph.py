@@ -161,16 +161,20 @@ def test_unsupported_facts():
     assert graph.unsupported_facts("You have 3 / 18 credits.", msgs) == []          # not a seat count
 
 
-def test_invented_times_are_replaced_by_the_tool_result():
-    """Seen with Llama 3.2 3B: the tool returned no times, the answer invented 'Thu 14:00-17:00, 1/30 seats'."""
-    invented = AIMessage(content="SE230-A Software Engineering - 1/30 seats, Thu 14:00-17:00")
-    # Only two scripted replies: a retry would need a third and fail the test.
-    msgs = run("Which courses have 2 credits?", [catalog_call(TWO_CREDITS), invented], user_id=910)
-    answer = msgs[-1].content
-    assert answer.startswith("Here is what I found:")
-    assert "SE230-A Software Engineering (2 credits)" in answer and "ST150-A Statistics (2 credits)" in answer
-    assert "14:00" not in answer and "1/30" not in answer
-    assert not any(isinstance(m, HumanMessage) and m.name == graph.CHECK_NAME for m in msgs)
+def test_read_results_are_answered_by_code_with_one_model_call():
+    """The model only picks the tool; a second scripted reply would be needed if it phrased the answer."""
+    msgs = run("Which courses have 2 credits?", [catalog_call(TWO_CREDITS)], user_id=910)
+    assert msgs[-1].content == ("Here is what I found:\n• SE230-A Software Engineering (2 credits)\n"
+                                "• ST150-A Statistics (2 credits)\n"
+                                "To add one, tell me its section ID (for example SE230-A).")
+
+
+def test_search_results_are_never_called_your_schedule():
+    """Seen with Llama 3.2 3B: 'You are enrolled in: Web Programming (WEB110-A)' for a search result."""
+    search = AIMessage(content="", tool_calls=[{"name": "search_courses", "args": {"keyword": "web"}, "id": "s1"}])
+    answer = run("Find courses about web", [search], user_id=914)[-1].content
+    assert answer.startswith("Here is what I found:\n• WEB110-A Web Programming: Mon 12:00-15:00")
+    assert "enrolled" not in answer.lower()
 
 
 def test_invented_times_without_a_usable_result_retry_then_unsure():
@@ -183,22 +187,32 @@ def test_invented_times_without_a_usable_result_retry_then_unsure():
     assert msgs[-1].content == graph.UNSURE_REPLY
 
 
-def test_answer_without_invented_details_passes():
-    msgs = run("Which courses have 2 credits?", [
-        catalog_call(TWO_CREDITS),
-        AIMessage(content="SE230-A Software Engineering and ST150-A Statistics have 2 credits."),
-    ], user_id=911)
-    assert msgs[-1].content.startswith("SE230-A Software Engineering")
-    assert not any(isinstance(m, HumanMessage) and m.name == graph.CHECK_NAME for m in msgs)
+def test_times_from_earlier_tool_results_are_allowed():
+    """Turn 1: schedule from the tool (fixed reply). Turn 2: the model repeats a time without a tool."""
+    sched = AIMessage(content="", tool_calls=[{"name": "get_section_schedule", "args": {"section_id": "DB101-A"},
+                                               "id": "g1"}])
+    first = run("When is DB101-A?", [sched], user_id=912)[-1].content
+    assert "Mon 09:00-12:00" in first
+    again = run("When does it start?", [AIMessage(content="DB101-A starts at 09:00.")], user_id=912)
+    assert again[-1].content == "DB101-A starts at 09:00."          # 09:00 came from a tool: not flagged
 
 
-def test_times_from_the_tool_are_allowed():
-    msgs = run("When is DB101-A?", [
-        AIMessage(content="", tool_calls=[{"name": "get_section_schedule", "args": {"section_id": "DB101-A"},
-                                           "id": "g1"}]),
-        AIMessage(content="DB101-A meets Mon 09:00-12:00 (seats 1/40)."),
-    ], user_id=912)
-    assert msgs[-1].content == "DB101-A meets Mon 09:00-12:00 (seats 1/40)."
+def test_failed_read_tool_goes_back_to_the_model():
+    fixed_sql = "SELECT DISTINCT section_id, title, day_of_week, start_time, end_time FROM course_catalog WHERE day_of_week = 5"
+    msgs = run("What is taught on Friday?", [catalog_call("What is taught on Friday?"),      # rejected
+                                             catalog_call(fixed_sql)], user_id=915)          # model retries
+    assert msgs[-1].content.startswith("Here is what I found:\n• CN220-A Computer Networks: Fri 09:00-12:00")
+    assert "SE230-A Software Engineering: Fri 13:00-15:00" in msgs[-1].content
+
+
+def test_instructor_read_reply_has_no_add_hint():
+    principal = Principal(user_id=916, role="instructor", name="Dr. Lin", instructor_id="T001")
+    roster = AIMessage(content="", tool_calls=[{"name": "list_roster", "args": {"section_id": "DB101-A"}, "id": "r1"}])
+    out = graph.build_agent(principal, llm=ScriptedModel(messages=iter([roster]))).invoke(
+        {"messages": [HumanMessage(content="Show the roster of DB101-A")]},
+        config={"configurable": {"thread_id": "t-916"}, "recursion_limit": 16})
+    text = out["messages"][-1].content
+    assert text.startswith("Students in DB101-A Database Systems:") and "To add one" not in text
 
 
 # ---------------------------------------------------------------- fixed read replies (replies.describe_read)
