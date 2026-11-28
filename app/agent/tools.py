@@ -82,6 +82,17 @@ def make_student_tools(principal: Principal) -> list:
                 "sections": [_brief(s) for s in r["sections"]]}
 
     @tool
+    def plan_courses() -> dict:
+        """Propose ONE set of sections that fills the current student's remaining credits (up to 18)
+        with no time conflicts. Read-only: nothing is added until the user replies "yes".
+        Use it for requests like 'auto select courses to 18 credits' or 'pick courses for me'."""
+        r = svc.plan_sections(principal)
+        if not r.get("ok"):
+            return r
+        keys = ("current_credits", "max_credits", "remaining_credits", "plan_credits", "total_after")
+        return {**{k: r[k] for k in keys}, "sections": [_brief(x) for x in r["sections"]]}
+
+    @tool
     def add_course(section_id: str, state: Annotated[dict, InjectedState]) -> dict:
         """Register the current student in ONE section the user asked for, e.g. 'DB101-A'.
         If you only know the course name, call search_courses first.
@@ -91,8 +102,9 @@ def make_student_tools(principal: Principal) -> list:
         section_id = guards.choice_from_letter(section_id, messages) or section_id   # "B" -> "DB101-B"
         blocked = guards.check_add(section_id, messages, _brief)
         if blocked:
-            return blocked
-        return svc.add_enrollment(principal, section_id)
+            return {**blocked, "section_id": section_id.strip().upper()}
+        r = svc.add_enrollment(principal, section_id)
+        return r if "section_id" in r else {**r, "section_id": section_id.strip().upper()}
 
     @tool
     def drop_course(section_id: str, state: Annotated[dict, InjectedState]) -> dict:
@@ -104,7 +116,7 @@ def make_student_tools(principal: Principal) -> list:
         return svc.drop_enrollment(principal, section_id)
 
     return [search_courses, get_section_schedule, query_catalog, list_my_enrollments, suggest_courses,
-            add_course, drop_course]
+            plan_courses, add_course, drop_course]
 
 
 def make_instructor_tools(principal: Principal) -> list:

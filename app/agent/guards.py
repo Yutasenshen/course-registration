@@ -8,6 +8,7 @@ check the user's own recent words before writing:
                (several sections: the section ID, or just its letter after the "which one?" question)
   drop_course  the user named the section, its course ID or its title
   set_grade    the user named the student ID and the grade
+  (plan)       add_course also runs for every section of a plan the user just answered "yes" to
 
 "Recent" = the user's latest two messages, so "Add Web Programming" -> (question) -> "yes" works,
 but something said many turns ago does not count.
@@ -103,6 +104,49 @@ def choice_from_letter(section_id: str, messages: list) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- course plan -> "yes"
+YES_STRONG = {"yes", "y", "yeah", "yep", "ok", "okay", "sure", "confirm", "go"}
+YES_WORDS = YES_STRONG | {"please", "do", "it", "add", "them", "all", "ahead", "sounds", "good", "great", "fine",
+                          "that", "those", "thanks", "thank", "you", "the", "plan", "these", "of"}
+
+
+def _previous_turn_tool(messages: list, tool_name: str):
+    """Parsed result of `tool_name` in the previous turn (between the last two user messages), else None."""
+    starts = [i for i, m in enumerate(messages) if _is_user(m)]
+    if len(starts) < 2:
+        return None
+    for m in reversed(messages[starts[-2]:starts[-1]]):
+        if isinstance(m, ToolMessage) and m.name == tool_name:
+            try:
+                return json.loads(m.content) if isinstance(m.content, str) else m.content
+            except json.JSONDecodeError:
+                return None
+    return None
+
+
+def pending_plan(messages: list) -> list[str] | None:
+    """Section IDs of the plan proposed in the previous turn (plan_courses), else None."""
+    r = _previous_turn_tool(messages, "plan_courses")
+    if isinstance(r, dict) and r.get("sections"):
+        return [s["section_id"] for s in r["sections"]]
+    return None
+
+
+def is_yes(text: str) -> bool:
+    """'yes', 'ok add them all', 'yes please' -> True. Questions, 'no', 'not ...', other words -> False."""
+    if "?" in text:
+        return False
+    words = re.findall(r"[a-z']+", text.lower())
+    return bool(words) and set(words) <= YES_WORDS and bool(set(words) & YES_STRONG or {"add", "all"} <= set(words))
+
+
+def plan_confirmed(messages: list) -> list[str]:
+    """The plan's section IDs if the user's latest message accepts it, else []."""
+    plan = pending_plan(messages)
+    texts = recent_user_texts(messages, 1)
+    return plan if plan and texts and is_yes(texts[0]) else []
+
+
 # ---------------------------------------------------------------- per-tool checks
 def not_requested(action: str) -> dict:
     return {"ok": False, "code": "NOT_REQUESTED", "action": action,
@@ -113,7 +157,7 @@ def not_requested(action: str) -> dict:
 def check_add(section_id: str, messages: list, brief) -> dict | None:
     """None = allowed. Otherwise a result for the model / fixed reply."""
     sec = section_id.strip().upper()
-    if sec in _said(messages) or choice_from_letter(sec, messages) == sec:
+    if sec in _said(messages) or choice_from_letter(sec, messages) == sec or sec in plan_confirmed(messages):
         return None
     section = svc.get_section(sec)
     if section is None:

@@ -292,3 +292,59 @@ def test_suggest_courses_reply():
     step = AIMessage(content="", tool_calls=[{"name": "suggest_courses", "args": {}, "id": "s1"}])
     reply = run("What can I still take?", [step], user_id=925)[-1].content
     assert "These sections fit your current schedule" in reply and "I will not add any of them" in reply
+
+
+# ---------------------------------------------------------------- plan_courses -> "yes"
+def plan_call():
+    return AIMessage(content="", tool_calls=[{"name": "plan_courses", "args": {}, "id": "p1"}])
+
+
+def test_auto_select_proposes_a_plan_and_adds_nothing():
+    reply = run("auto select course to 18 credits", [plan_call()], user_id=930)[-1].content
+    assert reply.startswith("You have 3 / 18 credits. I can add 15 credits with these 5 sections")
+    assert 'Reply "yes" to add all of them' in reply and "Total after adding: 18 / 18" in reply
+    from app import registration_service as svc
+    amy = Principal(user_id=930, role="student", name="Amy", student_id="S001")
+    assert svc.get_enrollments(amy)["total_credits"] == 3
+
+
+def test_yes_adds_the_whole_plan_without_the_model():
+    run("auto select course to 18 credits", [plan_call()], user_id=931)
+    msgs = run("yes", [], user_id=931)                       # no scripted model reply: model not used
+    reply = msgs[-1].content
+    assert reply.count("Registration confirmed:") == 5 and reply.endswith(
+        "You now have 18 credits. A confirmation email will be sent for each course.")
+    from app import registration_service as svc
+    amy = Principal(user_id=931, role="student", name="Amy", student_id="S001")
+    assert svc.get_enrollments(amy)["total_credits"] == 18
+
+
+def test_anything_but_yes_does_not_add_the_plan():
+    run("auto select course to 18 credits", [plan_call()], user_id=932)
+    msgs = run("swap AI201-A for something else", [AIMessage(content="Which course would you like instead?")],
+               user_id=932)
+    assert msgs[-1].content == "Which course would you like instead?"
+    from app import registration_service as svc
+    amy = Principal(user_id=932, role="student", name="Amy", student_id="S001")
+    assert svc.get_enrollments(amy)["total_credits"] == 3
+
+
+def test_yes_later_does_not_reuse_an_old_plan():
+    run("auto select course to 18 credits", [plan_call()], user_id=933)
+    run("Show my schedule", [AIMessage(content="", tool_calls=[{"name": "list_my_enrollments", "args": {},
+                                                                "id": "l1"}])], user_id=933)
+    msgs = run("yes", [AIMessage(content="What would you like to do?")], user_id=933)   # plan expired
+    assert msgs[-1].content == "What would you like to do?"
+
+
+def test_plan_part_failure_is_reported():
+    """A seat taken between the plan and "yes": that one is rejected, the rest is added."""
+    run("auto select course to 18 credits", [plan_call()], user_id=934)
+    import psycopg
+    from tests.conftest import TEST_DB
+    with psycopg.connect(TEST_DB, autocommit=True) as conn:        # fill AI201-A (in the plan) to capacity
+        conn.execute("UPDATE sections SET capacity = 1 WHERE section_id = 'AI201-A'")
+        conn.execute("INSERT INTO enrollments (student_id, section_id) VALUES ('S003', 'AI201-A')")
+    reply = run("yes", [], user_id=934)[-1].content
+    assert "Registration rejected for AI201-A: this section is full." in reply
+    assert reply.count("Registration confirmed:") == 4 and "You now have 15 credits" in reply

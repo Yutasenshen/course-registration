@@ -5,6 +5,7 @@ plus one deterministic check node:
                                              --read tools, all ok---> answer  -> END  (fixed reply, no LLM)
                                              --a read tool failed---> assistant       (sees the error, may retry)
     START -> direct_choice -> tools -> confirm   when the user answers our "which one?" with "B" or "DB101-B"
+    START -> direct_plan   -> tools -> confirm   when the user answers "yes" to the plan from plan_courses
                        --final answer--> verify --problem (first time)--> assistant
                                                 --problem again---------> fixed "no change" reply -> END
                                                 --OK--------------------> END
@@ -33,7 +34,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from ollama import ResponseError
 
 from app import registration_service as svc
-from app.agent.guards import pending_choice, recent_user_texts, resolve_choice
+from app.agent.guards import pending_choice, plan_confirmed, recent_user_texts, resolve_choice
 from app.agent.prompts import system_prompt
 from app.agent.replies import WRITE_TOOLS, read_reply, reply_for
 from app.agent.tools import make_tools
@@ -248,7 +249,16 @@ def build_agent(principal: Principal, llm=None):
     def route_start(state: MessagesState) -> str:
         if principal.role == "student" and _chosen_section(state["messages"]):
             return "direct_choice"
+        if principal.role == "student" and plan_confirmed(state["messages"]):
+            return "direct_plan"
         return "assistant"
+
+    def direct_plan(state: MessagesState):
+        """The user said "yes" to the plan we proposed last turn: add each section of it, no model.
+        Every add_course call still runs all checks (guards + registration_service, one at a time)."""
+        calls = [{"name": "add_course", "args": {"section_id": sec}, "id": f"direct-plan-{i}", "type": "tool_call"}
+                 for i, sec in enumerate(plan_confirmed(state["messages"]))]
+        return {"messages": [AIMessage(content="", tool_calls=calls, name="direct_plan")]}
 
     def direct_choice(state: MessagesState):
         """The answer to our own "which one?" question is unambiguous: call add_course without the model.
@@ -261,8 +271,10 @@ def build_agent(principal: Principal, llm=None):
     builder.add_node("assistant", assistant)
     builder.add_node("tools", ToolNode(tools))
     builder.add_node("direct_choice", direct_choice)
-    builder.add_conditional_edges(START, route_start, ["assistant", "direct_choice"])
+    builder.add_node("direct_plan", direct_plan)
+    builder.add_conditional_edges(START, route_start, ["assistant", "direct_choice", "direct_plan"])
     builder.add_edge("direct_choice", "tools")
+    builder.add_edge("direct_plan", "tools")
     builder.add_node("verify", verify)
     builder.add_node("confirm", confirm)
 

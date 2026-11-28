@@ -158,6 +158,48 @@ def suggest_sections(principal: Principal) -> dict:
             "remaining_credits": remaining, "sections": rows}
 
 
+def _overlap(a: dict, b: dict) -> bool:
+    """Two sections share a weekday and their times overlap (10:00-12:00 / 12:00-13:00 do not)."""
+    return any(x["day"] == y["day"] and x["start"] < y["end"] and y["start"] < x["end"]
+               for x in a["meetings"] for y in b["meetings"])
+
+
+MAX_PLAN_CANDIDATES = 20     # exhaustive search below this; plenty for one term's catalog
+
+
+def plan_sections(principal: Principal) -> dict:
+    """Read-only: one set of sections that fills the remaining credits as far as possible.
+    No two of them overlap, at most one section per course, each one also passes suggest_sections.
+    Best = most credits; then fewest sections; then the alphabetically first section IDs (stable)."""
+    s = suggest_sections(principal)
+    if not s.get("ok"):
+        return s
+    remaining = s["remaining_credits"]
+    cands = sorted(s["sections"], key=lambda r: r["section_id"])[:MAX_PLAN_CANDIDATES]
+    best: list[dict] = []
+
+    def key(plan):
+        return (-sum(p["credits"] for p in plan), len(plan), [p["section_id"] for p in plan])
+
+    def search(i: int, chosen: list[dict], credits: int):
+        nonlocal best
+        if key(chosen) < key(best):
+            best = list(chosen)
+        for j in range(i, len(cands)):
+            c = cands[j]
+            if credits + c["credits"] > remaining:
+                continue
+            if any(c["course_id"] == p["course_id"] or _overlap(c, p) for p in chosen):
+                continue
+            chosen.append(c)
+            search(j + 1, chosen, credits + c["credits"])
+            chosen.pop()
+
+    search(0, [], 0)
+    added = sum(p["credits"] for p in best)
+    return {**s, "sections": best, "plan_credits": added, "total_after": s["current_credits"] + added}
+
+
 def add_enrollment(principal: Principal, section_id: str) -> dict:
     if principal.role != "student":
         return {"ok": False, "code": "FORBIDDEN"}

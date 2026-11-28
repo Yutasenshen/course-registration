@@ -13,7 +13,8 @@ import re
 
 WRITE_TOOLS = {"add_course", "drop_course", "set_grade"}
 READ_TOOLS = {"search_courses", "get_section_schedule", "query_catalog",
-              "list_my_enrollments", "list_my_sections", "list_roster", "suggest_courses"}
+              "list_my_enrollments", "list_my_sections", "list_roster", "suggest_courses",
+              "plan_courses"}
 _DAYS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
@@ -82,6 +83,19 @@ def describe_read(tool_name: str, r) -> str | None:
         if not r["sections"]:
             return "You are not enrolled in any section this term. " + total
         return "You are enrolled in:\n" + "\n".join(_brief_line(s) for s in r["sections"]) + "\n" + total
+    if tool_name == "plan_courses" and isinstance(r, dict) and "sections" in r:
+        have = f"You have {r.get('current_credits')} / {r.get('max_credits')} credits"
+        if not r.get("remaining_credits"):
+            return have + ", the maximum. There is nothing left to add."
+        if not r["sections"]:
+            return (have + ". No section fits your schedule: the rest overlap it, are full, "
+                    "or have too many credits.")
+        n = len(r["sections"])
+        return (have + f". I can add {r.get('plan_credits')} credits with these {n} section"
+                + ("s" if n > 1 else "") + " (no time conflicts with each other or with your schedule):\n"
+                + "\n".join(_brief_line(x) for x in r["sections"])
+                + f"\nTotal after adding: {r.get('total_after')} / {r.get('max_credits')} credits."
+                + '\nReply "yes" to add all of them, or tell me which course you want instead.')
     if tool_name == "suggest_courses" and isinstance(r, dict) and "sections" in r:
         have = f"You have {r.get('current_credits')} / {r.get('max_credits')} credits"
         if not r["sections"]:
@@ -150,15 +164,35 @@ def describe(tool_name: str, r: dict) -> str:
     return json.dumps(r)
 
 
+def _batch_add_reply(results: list[dict]) -> str:
+    """Several add_course results at once (a confirmed plan): one line each, then the final total."""
+    lines, totals = [], []
+    for r in results:
+        if r.get("ok"):
+            lines.append(f"Registration confirmed: {r['section_id']} {r.get('title', '')}.")
+            totals.append(r["total_credits"])
+        else:
+            lines.append(f"Registration rejected for {r.get('section_id', '?')}: {_reason(r)}")
+    if totals:
+        lines.append(f"You now have {max(totals)} credits. A confirmation email will be sent for each course.")
+    return "\n".join(lines)
+
+
 def reply_for(tool_messages: list) -> str:
     """One reply for all write-tool results of the latest tool step."""
-    parts = []
+    parsed = []
     for m in tool_messages:
         try:
             result = json.loads(m.content) if isinstance(m.content, str) else m.content
         except json.JSONDecodeError:
             result = {"ok": False, "message": str(m.content)}
-        text = describe(m.name, result if isinstance(result, dict) else {})
+        parsed.append((m.name, result if isinstance(result, dict) else {}))
+    adds = [r for name, r in parsed if name == "add_course" and r.get("code") not in ("NEED_USER_CHOICE", "NOT_REQUESTED")]
+    if len(adds) > 1 and len(adds) == len(parsed):
+        return _batch_add_reply(adds)
+    parts = []
+    for name, result in parsed:
+        text = describe(name, result)
         if text not in parts:                       # e.g. two blocked drops -> one line
             parts.append(text)
     return "\n".join(parts)

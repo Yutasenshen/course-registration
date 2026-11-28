@@ -184,3 +184,39 @@ def test_suggest_courses_respects_the_credit_limit():
     r = tool(make_student_tools(ben), "suggest_courses").invoke({})
     assert r["remaining_credits"] == 2
     assert {s["credits"] for s in r["sections"]} <= {2}
+
+
+# ---------------------------------------------------------------- plan_courses (auto select to 18 credits)
+def _overlaps(a, b):
+    return any(x["day"] == y["day"] and x["start"] < y["end"] and y["start"] < x["end"]
+               for x in a["meetings"] for y in b["meetings"])
+
+
+def test_plan_fills_the_remaining_credits_without_conflicts():
+    from app import registration_service as svc
+    plan = svc.plan_sections(AMY)                               # Amy: NLP301-A, 3 credits
+    secs = plan["sections"]
+    assert plan["total_after"] == 18 and plan["plan_credits"] == 15
+    assert len({s["course_id"] for s in secs}) == len(secs)     # one section per course
+    mine = svc.get_enrollments(AMY)["sections"]
+    for i, a in enumerate(secs):
+        assert not any(_overlaps(a, m) for m in mine)
+        assert not any(_overlaps(a, b) for b in secs[i + 1:])
+    assert svc.plan_sections(AMY)["sections"] == secs           # same plan every time
+    assert svc.get_enrollments(AMY)["total_credits"] == 3       # read-only
+
+
+def test_plan_with_two_credits_left():
+    from app import registration_service as svc
+    ben = Principal(user_id=2, role="student", name="Ben", student_id="S002")
+    plan = svc.plan_sections(ben)
+    assert plan["remaining_credits"] == 2 and plan["total_after"] <= 18
+    assert [s["credits"] for s in plan["sections"]] in ([2], [])
+
+
+def test_is_yes():
+    from app.agent.guards import is_yes
+    for text in ("yes", "Yes please", "ok", "OK, add them all", "go ahead", "sure", "yes, add all of them"):
+        assert is_yes(text), text
+    for text in ("no", "not yet", "yes but not AI201-A", "what is AI201-A?", "swap AI201-A", ""):
+        assert not is_yes(text), text
