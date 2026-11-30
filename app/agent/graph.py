@@ -6,6 +6,7 @@ plus one deterministic check node:
                                              --a read tool failed---> assistant       (sees the error, may retry)
     START -> direct_choice -> tools -> confirm   when the user answers our "which one?" with "B" or "DB101-B"
     START -> direct_plan   -> tools -> confirm   when the user answers "yes" to the plan from plan_courses
+    START -> interest -> tools -> answer         answer to "what would you like to focus on?" (plan_courses only)
                        --final answer--> verify --problem (first time)--> assistant
                                                 --problem again---------> fixed "no change" reply -> END
                                                 --OK--------------------> END
@@ -34,7 +35,9 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from ollama import ResponseError
 
 from app import registration_service as svc
-from app.agent.guards import pending_choice, plan_confirmed, recent_user_texts, resolve_choice
+from app.agent.guards import (pending_choice, pending_interest_question, plan_confirmed, recent_user_texts,
+                               resolve_choice)
+from app.agent.interests import ANY, extract_interests, normalize
 from app.agent.prompts import system_prompt
 from app.agent.replies import WRITE_TOOLS, read_reply, reply_for
 from app.agent.tools import make_tools
@@ -251,7 +254,41 @@ def build_agent(principal: Principal, llm=None):
             return "direct_choice"
         if principal.role == "student" and plan_confirmed(state["messages"]):
             return "direct_plan"
+        if principal.role == "student" and pending_interest_question(state["messages"]):
+            return "interest"
         return "assistant"
+
+    plan_tools = [t for t in tools if t.name == "plan_courses"]
+    plan_only = llm.bind_tools(plan_tools) if plan_tools else None
+    interest_system = SystemMessage(content=system.content + (
+        "\nThe user is now answering what they want to focus on for auto-select. Call plan_courses with "
+        "their interests as short English topic words (for example [\"hardware\"] or [\"ai\", \"math\"]; "
+        "[\"any\"] if they have no preference)."))
+
+    def interest(state: MessagesState):
+        """Answer to "what would you like to focus on?": the model turns it into topic words (it may only
+        call plan_courses here); the keyword list in interests.py is the safety net. No usable answer
+        (e.g. an unrelated question) -> nothing is added and the normal assistant takes over."""
+        messages = state["messages"]
+        text = recent_user_texts(messages, 1)[0]
+        reply, from_model = None, []
+        try:
+            reply = plan_only.invoke([interest_system] + _context(messages))
+            for tc in reply.tool_calls or []:
+                if tc["name"] == "plan_courses":
+                    from_model = normalize(tc["args"].get("interests"))
+        except Exception:                                   # model down / bad tool arguments
+            reply = None
+        found = normalize(from_model + extract_interests(text))
+        if not found:
+            return {}
+        call = {"name": "plan_courses", "args": {"interests": found}, "id": "interest-plan", "type": "tool_call"}
+        meta = getattr(reply, "response_metadata", None) or {}
+        return {"messages": [AIMessage(content="", tool_calls=[call], name="interest", response_metadata=meta)]}
+
+    def after_interest(state: MessagesState) -> str:
+        last = state["messages"][-1]
+        return "tools" if isinstance(last, AIMessage) and last.tool_calls else "assistant"
 
     def direct_plan(state: MessagesState):
         """The user said "yes" to the plan we proposed last turn: add each section of it, no model.
@@ -272,7 +309,9 @@ def build_agent(principal: Principal, llm=None):
     builder.add_node("tools", ToolNode(tools))
     builder.add_node("direct_choice", direct_choice)
     builder.add_node("direct_plan", direct_plan)
-    builder.add_conditional_edges(START, route_start, ["assistant", "direct_choice", "direct_plan"])
+    builder.add_node("interest", interest)
+    builder.add_conditional_edges(START, route_start, ["assistant", "direct_choice", "direct_plan", "interest"])
+    builder.add_conditional_edges("interest", after_interest, ["tools", "assistant"])
     builder.add_edge("direct_choice", "tools")
     builder.add_edge("direct_plan", "tools")
     builder.add_node("verify", verify)

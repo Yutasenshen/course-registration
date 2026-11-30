@@ -220,3 +220,84 @@ def test_is_yes():
         assert is_yes(text), text
     for text in ("no", "not yet", "yes but not AI201-A", "what is AI201-A?", "swap AI201-A", ""):
         assert not is_yes(text), text
+
+
+
+# ---------------------------------------------------------------- interests (app/agent/interests.py) and topics
+def test_extract_interests():
+    from app.agent.interests import extract_interests
+    assert extract_interests("I want to strengthen my hardware skills") == ["hardware"]
+    assert extract_interests("我想加強硬體實力") == ["hardware"]
+    assert extract_interests("AI and math please") == ["ai", "math"]
+    assert extract_interests("anything is fine") == ["any"]
+    assert extract_interests("hmm") == []
+    assert extract_interests("I said hi") == []                    # "ai" only as a whole word
+
+
+def test_normalize_model_words():
+    from app.agent.interests import normalize
+    assert normalize(["Operating System", "ML"]) == ["systems", "machine-learning"]
+    assert normalize("hardware, networking") == ["hardware", "networking"]
+    assert normalize(["any", "ai"]) == ["ai"]
+    assert normalize(["robotics"]) == ["robotics"]
+
+
+def test_plan_prefers_interests_but_still_fills_the_credits():
+    from app import registration_service as svc
+    plain = svc.plan_sections(AMY)
+    hw = svc.plan_sections(AMY, ["hardware"])
+    assert plain["total_after"] == hw["total_after"] == 18
+    ids = {s["section_id"] for s in hw["sections"]}
+    assert {"CS210-A", "CN220-A"} <= ids
+    assert all(("hardware" in s["matches"]) == (s["section_id"] in ("CS210-A", "CN220-A")) for s in hw["sections"])
+
+
+def test_plan_starts_from_current_credits():
+    """Item 1: a student with 9 credits gets a 9-credit plan; her courses stay."""
+    from app import registration_service as svc
+    for sec in ("CS102-A", "MA101-A"):                              # Amy: 3 -> 9 credits
+        assert svc.add_enrollment(AMY, sec)["ok"]
+    plan = svc.plan_sections(AMY, ["hardware"])
+    assert plan["current_credits"] == 9 and plan["plan_credits"] == 9 and plan["total_after"] == 18
+    assert not {"CS102-A", "MA101-A", "NLP301-A"} & {s["section_id"] for s in plan["sections"]}
+
+
+def test_old_database_without_topics_table_still_plans():
+    import psycopg
+    from app import registration_service as svc
+    from tests.conftest import TEST_DB
+    with psycopg.connect(TEST_DB, autocommit=True) as conn:
+        conn.execute("DROP TABLE course_topics")
+    assert svc.course_topics() == {}
+    assert svc.plan_sections(AMY, ["hardware"])["total_after"] == 18
+
+
+def test_migration_script_adds_topics_and_keeps_data():
+    import psycopg
+    from pathlib import Path
+    from app import registration_service as svc
+    from tests.conftest import TEST_DB
+    sql = (Path(__file__).resolve().parent.parent / "db" / "add_course_topics.sql").read_text(encoding="utf-8")
+    assert svc.add_enrollment(AMY, "WEB110-A")["ok"]
+    with psycopg.connect(TEST_DB, autocommit=True) as conn:
+        conn.execute("DROP TABLE course_topics")
+        conn.execute(sql)
+        conn.execute(sql)                                           # running it twice is fine
+    assert svc.course_topics()["CS210"] == ["concurrency", "hardware", "low-level", "systems"]
+    assert svc.get_enrollments(AMY)["total_credits"] == 6           # data kept
+
+
+# ---------------------------------------------------------------- get_section_schedule without a section
+def test_schedule_without_section_gives_the_students_own_schedule():
+    """Seen with Llama 3.2 3B: 'Show my schedule' -> get_section_schedule(section_id=[])."""
+    sched = tool(make_student_tools(AMY), "get_section_schedule")
+    for bad in ([], "", None):
+        r = sched.invoke({"section_id": bad})
+        assert r["total_credits"] == 3 and [s["section_id"] for s in r["sections"]] == ["NLP301-A"]
+    assert sched.invoke({"section_id": ["DB101-A"]})["section_id"] == "DB101-A"
+    assert sched.invoke({"section_id": "DB101-A"})["time"] == "Mon 09:00-12:00"
+
+
+def test_instructor_schedule_without_section_asks_for_one():
+    r = tool(make_instructor_tools(LIN), "get_section_schedule").invoke({"section_id": []})
+    assert r["code"] == "NEED_SECTION_ID"
