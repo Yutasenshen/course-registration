@@ -3,7 +3,7 @@
 -- Re-running drops and recreates everything (all data is lost).
 
 DROP VIEW  IF EXISTS course_catalog;
-DROP TABLE IF EXISTS email_outbox, enrollments, schedules, sections, courses, users, instructors, students CASCADE;
+DROP TABLE IF EXISTS email_outbox, enrollments, schedules, sections, course_topics, courses, users, instructors, students CASCADE;
 
 CREATE TABLE students (
   student_id  VARCHAR(10) PRIMARY KEY,
@@ -34,6 +34,15 @@ CREATE TABLE courses (
   credits     SMALLINT NOT NULL CHECK (credits > 0),
   description TEXT
 );
+
+-- Topics of a course (many-to-many style: one row per course and topic), used to pick courses
+-- that match a student's interests ("I want to get better at hardware" -> topic 'hardware').
+CREATE TABLE course_topics (
+  course_id VARCHAR(10) NOT NULL REFERENCES courses ON DELETE CASCADE,
+  topic     VARCHAR(30) NOT NULL CHECK (topic = lower(topic)),
+  PRIMARY KEY (course_id, topic)
+);
+CREATE INDEX course_topics_topic_idx ON course_topics (topic);
 
 CREATE TABLE sections (
   section_id    VARCHAR(16) PRIMARY KEY,

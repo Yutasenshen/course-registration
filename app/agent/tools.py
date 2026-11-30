@@ -12,6 +12,7 @@ from langgraph.prebuilt import InjectedState
 
 from app import registration_service as svc
 from app.agent import guards
+from app.agent.interests import ANY, normalize
 from app.agent.text_to_sql import CATALOG_COLUMNS, EXAMPLE_SQL, run_catalog_query
 from app.auth import Principal
 
@@ -41,13 +42,28 @@ def search_courses(keyword: str) -> list[dict] | dict:
     return [_brief(r) for r in rows[:10]]
 
 
-@tool
-def get_section_schedule(section_id: str) -> dict:
-    """Return the meeting times, credits and instructor of one section, e.g. 'DB101-A'."""
+def _one_id(section_id) -> str:
+    """The model sometimes sends [] or ["DB101-A"] instead of "DB101-A"."""
+    if isinstance(section_id, (list, tuple)):
+        section_id = section_id[0] if section_id else ""
+    return str(section_id or "").strip()
+
+
+def _schedule_of(section_id: str) -> dict:
     s = svc.get_section(section_id)
     if s is None:
         return {"ok": False, "code": "SECTION_NOT_FOUND"}
     return _brief(s)
+
+
+@tool
+def get_section_schedule(section_id: str | list[str] | None = None) -> dict:
+    """Return the meeting times, credits and instructor of one section, e.g. 'DB101-A'."""
+    sec = _one_id(section_id)
+    if not sec:
+        return {"ok": False, "code": "NEED_SECTION_ID",
+                "message": "Give one section ID such as DB101-A, or call list_my_sections for your own sections."}
+    return _schedule_of(sec)
 
 
 @tool(description=(
@@ -70,6 +86,15 @@ def make_student_tools(principal: Principal) -> list:
         return {"total_credits": data["total_credits"], "max_credits": data["max_credits"],
                 "sections": [_brief(s) for s in data["sections"]]}
 
+    @tool("get_section_schedule")
+    def student_section_schedule(section_id: str | list[str] | None = None) -> dict:
+        """Return the meeting times, credits and instructor of one section, e.g. 'DB101-A'."""
+        sec = _one_id(section_id)
+        if not sec:
+            # Seen with Llama 3.2 3B: "Show my schedule" -> get_section_schedule(section_id=[]).
+            return list_my_enrollments.invoke({})
+        return _schedule_of(sec)
+
     @tool
     def suggest_courses() -> dict:
         """List sections the current student can still add: no time conflict, not full, not a course
@@ -82,15 +107,25 @@ def make_student_tools(principal: Principal) -> list:
                 "sections": [_brief(s) for s in r["sections"]]}
 
     @tool
-    def plan_courses() -> dict:
-        """Propose ONE set of sections that fills the current student's remaining credits (up to 18)
-        with no time conflicts. Read-only: nothing is added until the user replies "yes".
-        Use it for requests like 'auto select courses to 18 credits' or 'pick courses for me'."""
-        r = svc.plan_sections(principal)
+    def plan_courses(interests: list[str] | None = None) -> dict:
+        """Propose courses that fill the student's credits up to 18 (auto select). Adds nothing.
+        interests: English topic words the student said, e.g. ["hardware"]; empty if not said."""
+        if not interests:
+            s = svc.suggest_sections(principal)
+            if not s.get("ok"):
+                return s
+            if s["remaining_credits"] > 0 and s["sections"]:
+                return {"ok": True, "need_interests": True, "current_credits": s["current_credits"],
+                        "max_credits": s["max_credits"], "remaining_credits": s["remaining_credits"],
+                        "topics": svc.all_topics()}
+        wanted = [i for i in normalize(interests) if i != ANY]
+        r = svc.plan_sections(principal, wanted)
         if not r.get("ok"):
             return r
-        keys = ("current_credits", "max_credits", "remaining_credits", "plan_credits", "total_after")
-        return {**{k: r[k] for k in keys}, "sections": [_brief(x) for x in r["sections"]]}
+        keys = ("current_credits", "max_credits", "remaining_credits", "plan_credits", "total_after",
+                "interests", "unknown_interests", "smallest_credits")
+        return {**{k: r[k] for k in keys},
+                "sections": [{**_brief(x), "matches": x.get("matches", [])} for x in r["sections"]]}
 
     @tool
     def add_course(section_id: str, state: Annotated[dict, InjectedState]) -> dict:
@@ -115,7 +150,7 @@ def make_student_tools(principal: Principal) -> list:
             return blocked
         return svc.drop_enrollment(principal, section_id)
 
-    return [search_courses, get_section_schedule, query_catalog, list_my_enrollments, suggest_courses,
+    return [search_courses, student_section_schedule, query_catalog, list_my_enrollments, suggest_courses,
             plan_courses, add_course, drop_course]
 
 

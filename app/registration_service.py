@@ -7,6 +7,8 @@ Every function returns a dict:
     success → {"ok": True, ...}
     failure → {"ok": False, "code": "<ERROR_CODE>", ...}
 """
+import psycopg
+
 from app.auth import Principal
 from app.config import CURRENT_TERM, MAX_CREDITS
 from app.db import pool
@@ -167,19 +169,43 @@ def _overlap(a: dict, b: dict) -> bool:
 MAX_PLAN_CANDIDATES = 20     # exhaustive search below this; plenty for one term's catalog
 
 
-def plan_sections(principal: Principal) -> dict:
-    """Read-only: one set of sections that fills the remaining credits as far as possible.
+def course_topics() -> dict[str, list[str]]:
+    """course_id -> its topics (table course_topics). Empty if the table does not exist yet
+    (an older database: run db/add_course_topics.sql), so auto-select still works without interests."""
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute("SELECT course_id, topic FROM course_topics ORDER BY course_id, topic").fetchall()
+    except psycopg.errors.UndefinedTable:
+        return {}
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(r["course_id"], []).append(r["topic"])
+    return out
+
+
+def all_topics() -> list[str]:
+    return sorted({t for ts in course_topics().values() for t in ts})
+
+
+def plan_sections(principal: Principal, interests: list[str] | None = None) -> dict:
+    """Read-only: one set of sections that fills the remaining credits (18 - current) as far as possible.
     No two of them overlap, at most one section per course, each one also passes suggest_sections.
-    Best = most credits; then fewest sections; then the alphabetically first section IDs (stable)."""
+    Best = most credits; then most matches with `interests` (course topics); then fewest sections;
+    then the alphabetically first section IDs (so the same request gives the same plan)."""
     s = suggest_sections(principal)
     if not s.get("ok"):
         return s
+    wanted = [i.strip().lower().replace(" ", "-") for i in (interests or []) if i and i.strip()]
+    topics = course_topics() if wanted else {}
     remaining = s["remaining_credits"]
     cands = sorted(s["sections"], key=lambda r: r["section_id"])[:MAX_PLAN_CANDIDATES]
+    for c in cands:
+        c["matches"] = [w for w in wanted if w in topics.get(c["course_id"], [])]
     best: list[dict] = []
 
     def key(plan):
-        return (-sum(p["credits"] for p in plan), len(plan), [p["section_id"] for p in plan])
+        return (-sum(p["credits"] for p in plan), -sum(len(p["matches"]) for p in plan),
+                len(plan), [p["section_id"] for p in plan])
 
     def search(i: int, chosen: list[dict], credits: int):
         nonlocal best
@@ -197,7 +223,10 @@ def plan_sections(principal: Principal) -> dict:
 
     search(0, [], 0)
     added = sum(p["credits"] for p in best)
-    return {**s, "sections": best, "plan_credits": added, "total_after": s["current_credits"] + added}
+    known = {t for ts in topics.values() for t in ts}
+    return {**s, "sections": best, "plan_credits": added, "total_after": s["current_credits"] + added,
+            "interests": wanted, "unknown_interests": [w for w in wanted if w not in known],
+            "smallest_credits": min((c["credits"] for c in s["sections"]), default=None)}
 
 
 def add_enrollment(principal: Principal, section_id: str) -> dict:

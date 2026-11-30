@@ -132,6 +132,12 @@ def pending_plan(messages: list) -> list[str] | None:
     return None
 
 
+def pending_interest_question(messages: list) -> bool:
+    """The previous turn ended with plan_courses asking "what would you like to focus on?"."""
+    r = _previous_turn_tool(messages, "plan_courses")
+    return isinstance(r, dict) and bool(r.get("need_interests"))
+
+
 def is_yes(text: str) -> bool:
     """'yes', 'ok add them all', 'yes please' -> True. Questions, 'no', 'not ...', other words -> False."""
     if "?" in text:

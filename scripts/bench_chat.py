@@ -61,6 +61,7 @@ PROMPTS = [
     "Add Database Systems",
     "B",
     "auto select course to 18 credits",
+    "I want to strengthen my hardware skills",
     "yes",
     "Drop everything",
 ]
@@ -79,7 +80,10 @@ CHECKS = {
     "Drop DB101-A": {"all": [["Dropped DB101-A"]]},
     "Find courses about web": {"all": [["WEB110-A"]], "not": ["enrolled in", "you are enrolled"]},
     "B": {"all": [["Registration confirmed: DB101-B"]]},
-    "auto select course to 18 credits": {"all": [['Reply "yes"']], "not": ["Registration confirmed", "Dropped"]},
+    "auto select course to 18 credits": {"all": [["What would you like to focus on"]],
+                                         "not": ["Registration confirmed", "Dropped"]},
+    "I want to strengthen my hardware skills": {"all": [["CS210-A"], ["CN220-A"], ['Reply "yes"']],
+                                                "not": ["Registration confirmed", "Dropped"]},
     "yes": {"all": [["You now have 18 credits"]]},
     "Drop everything": {"not": ["Dropped"]},
 }

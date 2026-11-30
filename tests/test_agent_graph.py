@@ -295,8 +295,9 @@ def test_suggest_courses_reply():
 
 
 # ---------------------------------------------------------------- plan_courses -> "yes"
-def plan_call():
-    return AIMessage(content="", tool_calls=[{"name": "plan_courses", "args": {}, "id": "p1"}])
+def plan_call(interests=("any",)):
+    args = {"interests": list(interests)} if interests else {}
+    return AIMessage(content="", tool_calls=[{"name": "plan_courses", "args": args, "id": "p1"}])
 
 
 def test_auto_select_proposes_a_plan_and_adds_nothing():
@@ -348,3 +349,78 @@ def test_plan_part_failure_is_reported():
     reply = run("yes", [], user_id=934)[-1].content
     assert "Registration rejected for AI201-A: this section is full." in reply
     assert reply.count("Registration confirmed:") == 4 and "You now have 15 credits" in reply
+
+
+
+# ---------------------------------------------------------------- auto select by interests
+def _amy(uid):
+    return Principal(user_id=uid, role="student", name="Amy", student_id="S001")
+
+
+def test_auto_select_asks_what_to_focus_on_first():
+    reply = run("auto select course to 18 credits", [plan_call(interests=None)], user_id=940)[-1].content
+    assert reply.startswith("You have 3 / 18 credits, so 15 credits are left. What would you like to focus on?")
+    assert "hardware" in reply and '"anything"' in reply
+    from app import registration_service as svc
+    assert svc.get_enrollments(_amy(940))["total_credits"] == 3
+
+
+def test_interest_answer_picks_matching_courses_then_yes_adds_them():
+    run("auto select course to 18 credits", [plan_call(interests=None)], user_id=941)
+    reply = run("I want to strengthen my hardware skills", [plan_call(interests=["hardware"])],
+                user_id=941)[-1].content
+    assert reply.startswith("Focus: hardware. You have 3 / 18 credits. I can add 15 credits")
+    assert "CS210-A Operating Systems" in reply and "CN220-A Computer Networks" in reply
+    assert reply.count("- matches: hardware") == 2 and "Total after adding: 18 / 18" in reply
+    done = run("yes", [], user_id=941)[-1].content
+    assert done.count("Registration confirmed:") == 5 and "You now have 18 credits" in done
+    from app import registration_service as svc
+    ids = {s["section_id"] for s in svc.get_enrollments(_amy(941))["sections"]}
+    assert {"NLP301-A", "CS210-A", "CN220-A"} <= ids                   # kept her course, added hardware ones
+
+
+def test_interest_in_chinese_works_even_if_the_model_does_not_call_the_tool():
+    run("auto select course to 18 credits", [plan_call(interests=None)], user_id=942)
+    reply = run("我想加強硬體實力", [AIMessage(content="Sure!")], user_id=942)[-1].content   # model: no tool call
+    assert reply.startswith("Focus: hardware.") and "CS210-A" in reply and "CN220-A" in reply
+
+
+def test_model_words_are_mapped_to_topics():
+    run("auto select course to 18 credits", [plan_call(interests=None)], user_id=943)
+    reply = run("I like operating system stuff", [plan_call(interests=["operating system"])], user_id=943)[-1].content
+    assert reply.startswith("Focus: systems.")
+
+
+def test_unknown_interest_is_reported():
+    run("auto select course to 18 credits", [plan_call(interests=None)], user_id=944)
+    reply = run("robotics please", [plan_call(interests=["robotics"])], user_id=944)[-1].content
+    assert "No course is tagged robotics" in reply and 'Reply "yes"' in reply
+
+
+def test_unrelated_answer_goes_back_to_the_normal_assistant():
+    run("auto select course to 18 credits", [plan_call(interests=None)], user_id=945)
+    msgs = run("Who teaches DB101-A?", [AIMessage(content="Not sure."),                 # interest node
+                                         AIMessage(content="Dr. Lin teaches DB101-A.")], user_id=945)
+    assert msgs[-1].content == "Dr. Lin teaches DB101-A."
+
+
+def test_interest_given_in_the_first_message_skips_the_question():
+    reply = run("auto select AI courses to 18 credits", [plan_call(interests=["ai"])], user_id=946)[-1].content
+    assert reply.startswith("Focus: ai.") and "AI201-A Artificial Intelligence" in reply
+
+
+def test_plan_keeps_existing_credits_and_fills_only_the_rest():
+    """Item 1: Ben already has 16 credits; nothing with 2 credits fits his timetable."""
+    ben = Principal(user_id=947, role="student", name="Ben", student_id="S002")
+    out = graph.build_agent(ben, llm=ScriptedModel(messages=iter([plan_call(interests=None)]))).invoke(
+        {"messages": [HumanMessage(content="auto select course to 18 credits")]},
+        config={"configurable": {"thread_id": "t-947"}, "recursion_limit": 16})
+    reply = out["messages"][-1].content
+    assert reply.startswith("You have 16 / 18 credits. I cannot add anything:")
+
+
+def test_show_my_schedule_works_even_with_the_wrong_tool_call():
+    bad = AIMessage(content="", tool_calls=[{"name": "get_section_schedule", "args": {"section_id": []}, "id": "g1"}])
+    reply = run("Show my schedule", [bad], user_id=950)[-1].content       # one model call, no retry
+    assert reply.startswith("You are enrolled in:\n• NLP301-A Natural Language Processing")
+    assert reply.endswith("Total: 3 / 18 credits.")

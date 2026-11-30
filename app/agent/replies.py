@@ -64,6 +64,37 @@ def _catalog_lines(rows: list[dict]) -> list[str]:
     return lines
 
 
+def _plan_reply(r: dict) -> str:
+    cur, mx, left = r.get("current_credits"), r.get("max_credits"), r.get("remaining_credits")
+    have = f"You have {cur} / {mx} credits"
+    focus = r.get("interests") or []
+    head = f"Focus: {', '.join(focus)}. " if focus else ""
+    notes = []
+    if r.get("unknown_interests"):
+        notes.append(f"No course is tagged {', '.join(r['unknown_interests'])}, so I could not match that.")
+    if not left:
+        return head + have + ", the maximum. There is nothing left to add."
+    if not r["sections"]:
+        small = r.get("smallest_credits")
+        why = (f"the smallest course has {small} credits but only {left} are left" if small and small > left
+               else "every remaining section overlaps your schedule, is full, or needs more credits than you have left")
+        return head + have + f". I cannot add anything: {why}."
+    matched = [x for x in r["sections"] if x.get("matches")]
+    if focus and not matched and not r.get("unknown_interests"):
+        notes.append(f"No course that fits your schedule matches {', '.join(focus)}, so this plan uses other courses.")
+    lines = [_brief_line(x) + (f" - matches: {', '.join(x['matches'])}" if x.get("matches") else "")
+             for x in r["sections"]]
+    n = len(r["sections"])
+    text = (head + have + f". I can add {r.get('plan_credits')} credits with these {n} section" + ("s" if n > 1 else "")
+            + " (no time conflicts with each other or with your schedule):\n" + "\n".join(lines)
+            + f"\nTotal after adding: {r.get('total_after')} / {mx} credits.")
+    if r.get("total_after", 0) < mx:
+        text += " That is as close to 18 as your schedule allows."
+    if notes:
+        text += "\n" + " ".join(notes)
+    return text + '\nReply "yes" to add all of them, or tell me which course you want instead.'
+
+
 def describe_read(tool_name: str, r) -> str | None:
     """Fixed answer from a read tool's result, or None if the result is an error / unusable."""
     if isinstance(r, dict) and r.get("ok") is False:
@@ -78,24 +109,18 @@ def describe_read(tool_name: str, r) -> str | None:
         if not r["rows"]:
             return "No course in the catalog matches that question."
         return "Here is what I found:\n" + "\n".join(_catalog_lines(r["rows"]))
-    if tool_name == "list_my_enrollments" and isinstance(r, dict) and "sections" in r:
+    if tool_name in ("list_my_enrollments", "get_section_schedule") and isinstance(r, dict) and "sections" in r:
         total = f"Total: {r.get('total_credits')} / {r.get('max_credits')} credits."
         if not r["sections"]:
             return "You are not enrolled in any section this term. " + total
         return "You are enrolled in:\n" + "\n".join(_brief_line(s) for s in r["sections"]) + "\n" + total
+    if tool_name == "plan_courses" and isinstance(r, dict) and r.get("need_interests"):
+        return (f"You have {r.get('current_credits')} / {r.get('max_credits')} credits, so "
+                f"{r.get('remaining_credits')} credits are left. What would you like to focus on? "
+                "For example: " + ", ".join(r.get("topics") or ["hardware", "ai", "math", "web"])
+                + ' - or say "anything".')
     if tool_name == "plan_courses" and isinstance(r, dict) and "sections" in r:
-        have = f"You have {r.get('current_credits')} / {r.get('max_credits')} credits"
-        if not r.get("remaining_credits"):
-            return have + ", the maximum. There is nothing left to add."
-        if not r["sections"]:
-            return (have + ". No section fits your schedule: the rest overlap it, are full, "
-                    "or have too many credits.")
-        n = len(r["sections"])
-        return (have + f". I can add {r.get('plan_credits')} credits with these {n} section"
-                + ("s" if n > 1 else "") + " (no time conflicts with each other or with your schedule):\n"
-                + "\n".join(_brief_line(x) for x in r["sections"])
-                + f"\nTotal after adding: {r.get('total_after')} / {r.get('max_credits')} credits."
-                + '\nReply "yes" to add all of them, or tell me which course you want instead.')
+        return _plan_reply(r)
     if tool_name == "suggest_courses" and isinstance(r, dict) and "sections" in r:
         have = f"You have {r.get('current_credits')} / {r.get('max_credits')} credits"
         if not r["sections"]:
@@ -217,7 +242,9 @@ def read_reply(tool_messages: list, student: bool = True) -> str | None:
         if text is None:
             return None
         parts.append(text)
-        names.add(m.name)
+        own_schedule = isinstance(result, dict) and "total_credits" in result and "sections" in result
+        if not own_schedule:
+            names.add(m.name)
     if not parts:
         return None
     reply = "\n\n".join(parts)
