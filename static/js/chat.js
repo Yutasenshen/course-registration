@@ -32,7 +32,7 @@ function initChat({ greeting, examples = [], onReply }) {
       const res = await api('POST', '/api/chat', { message: text });
       typing.remove();
       add('bot', res.answer);
-      if (onReply) onReply();      // e.g. refresh the timetable after "add DB101-A"
+      if (onReply) onReply();      // e.g. refresh the timetable after "add CS3009301"
     } catch (err) {
       typing.remove();
       add('bot error', errorMessage(err));

@@ -4,17 +4,20 @@ plus one deterministic check node:
     START -> assistant --tool calls--> tools --write tools--------> confirm -> END  (fixed reply, no LLM)
                                              --read tools, all ok---> answer  -> END  (fixed reply, no LLM)
                                              --a read tool failed---> assistant       (sees the error, may retry)
-    START -> direct_choice -> tools -> confirm   when the user answers our "which one?" with "B" or "DB101-B"
+    START -> direct_choice -> tools -> confirm   when the user answers our numbered "which one?" with "2" or "Yao"
     START -> direct_plan   -> tools -> confirm   when the user answers "yes" to the plan from plan_courses
     START -> interest -> tools -> answer         answer to "what would you like to focus on?" (plan_courses only)
+    START -> direct_add -> tools -> confirm      "Add Operating Systems" / "Add CS3009301": one course named
+                                                  (several sections -> the numbered question)
+    START -> direct_schedule -> tools -> answer  "Show my schedule" (list_my_enrollments, no model)
                        --final answer--> verify --problem (first time)--> assistant
                                                 --problem again---------> fixed "no change" reply -> END
                                                 --OK--------------------> END
 
 verify catches the lies a 3B model tells most often:
-  1. invented IDs ("SE201-A" for SE230-A): every ID is checked against the database;
-  2. "You have added WEB110-A" when add_course was never called this turn;
-  3. invented times / seats ("Thu 14:00-17:00, 1/30 seats" that no tool returned): sent back once,
+  1. invented IDs ("CS3009305" for CS3009301): every ID is checked against the database;
+  2. "You have added CS3009301" when add_course was never called this turn;
+  3. invented times / seats ("R6,R7 or 14:00-17:00, 1/30 seats" that no tool returned): sent back once,
      then a fixed "could not confirm" reply. (Read-tool results never reach the model now, so this
      only matters for answers written without a tool or after a failed tool call.)
 After add/drop/grade, `confirm` states the database result in fixed words (replies.py), and after
@@ -35,8 +38,8 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from ollama import ResponseError
 
 from app import registration_service as svc
-from app.agent.guards import (pending_choice, pending_interest_question, plan_confirmed, recent_user_texts,
-                               resolve_choice)
+from app.agent.guards import (add_request_target, is_schedule_request, pending_choice, pending_interest_question,
+                               plan_confirmed, recent_user_texts, resolve_choice, sections_named)
 from app.agent.interests import ANY, extract_interests, normalize
 from app.agent.prompts import system_prompt
 from app.agent.replies import WRITE_TOOLS, read_reply, reply_for
@@ -47,7 +50,7 @@ from app.config import OLLAMA_BASE_URL, OLLAMA_KEEP_ALIVE, OLLAMA_MODEL, OLLAMA_
 # Conversation memory per user (thread_id = user). In-memory: lost on server restart.
 _checkpointer = InMemorySaver()
 HISTORY_TURNS = 6          # how many earlier turns (question + final answer) the model sees
-ID_RE = re.compile(r"\b[A-Z]{2,5}\d{3}(?:-[A-Z])?\b")   # DB101, DB101-A, STAT201-B
+ID_RE = re.compile(r"\b[A-Z]{2}[0-9G]\d{2}[0-9A-Z](?:[0357]\d{2})?\b")   # course CS3009, section CS3009301
 CHECK_NAME = "id_check"   # marks the correction message so it is sent at most once per turn
 # "You have added ...", "has been dropped", "successfully enrolled", "added ... to your schedule"
 CLAIM_RE = re.compile(
@@ -56,15 +59,16 @@ CLAIM_RE = re.compile(
     r"|\bgrade\b[^.\n]*\b(saved|updated|set to|changed)\b",
     re.IGNORECASE,
 )
-NO_CHANGE_REPLY = ("Sorry, I did not make any change. Tell me the section ID (for example WEB110-A) "
+NO_CHANGE_REPLY = ("Sorry, I did not make any change. Tell me the course code (for example CS3009301) "
                    "and I will try again, or use the Add / Drop buttons.")
 # Times ("9:00", "14:00") and seat counts ("1/30 seats", "seats 1/40") in an answer must come
 # from a tool result: Llama 3.2 3B was seen inventing "Thu 14:00-17:00, 1/30 seats" for SE230-A.
 TIME_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+SLOT_RE = re.compile(r"\b[MTWRFSU](?:10|[0-9])\b")     # NTUST class periods: W6, R10 (A-D: too many English words)
 SEATS_RE = re.compile(r"\b(\d+)\s*/\s*(\d+)(?=\s*(?:seats?|places?)\b)|\bseats?\W{0,3}(\d+)\s*/\s*(\d+)",
                       re.IGNORECASE)
-UNSURE_REPLY = ("Sorry, I could not confirm those details. Ask me about one section ID "
-                "(for example DB101-A), or use the course search on this page.")
+UNSURE_REPLY = ("Sorry, I could not confirm those details. Ask me about one course code "
+                "(for example CS3009301), or use the course search on this page.")
 
 
 class AssistantUnavailable(RuntimeError):
@@ -105,7 +109,8 @@ def unknown_ids(text: str) -> list[str]:
 
 
 def _times(text: str) -> set[str]:
-    return {f"{int(h):02d}:{m}" for h, m in TIME_RE.findall(text or "")}
+    """Clock times (14:00) and NTUST class periods (W6) in a text."""
+    return {f"{int(h):02d}:{m}" for h, m in TIME_RE.findall(text or "")} | set(SLOT_RE.findall(text or ""))
 
 
 def _seats(text: str) -> set[str]:
@@ -232,7 +237,7 @@ DIRECT_CALL_ID = "direct-choice"
 
 
 def _chosen_section(messages: list) -> str | None:
-    """After "several sections, which one?", the user's reply "B" / "DB101-B please" -> 'DB101-B'."""
+    """After the numbered "which one?", the user's reply "2" / "Yao" / "CS3009302 please" -> 'CS3009302'."""
     texts = recent_user_texts(messages, 1)
     options = pending_choice(messages)
     return resolve_choice(texts[0], options) if texts and options else None
@@ -256,7 +261,39 @@ def build_agent(principal: Principal, llm=None):
             return "direct_plan"
         if principal.role == "student" and pending_interest_question(state["messages"]):
             return "interest"
+        if principal.role == "student" and _named_add(state["messages"]):
+            return "direct_add"
+        texts = recent_user_texts(state["messages"], 1)
+        if principal.role == "student" and texts and is_schedule_request(texts[0]):
+            return "direct_schedule"
         return "assistant"
+
+    def direct_schedule(state: MessagesState):
+        """Seen with Llama 3.2 3B: get_section_schedule(section_id="list_my_enrollments"), then
+        "You don't have any enrolled courses" for a student with courses. The schedule needs no model."""
+        call = {"name": "list_my_enrollments", "args": {}, "id": "direct-schedule", "type": "tool_call"}
+        return {"messages": [AIMessage(content="", tool_calls=[call], name="direct_schedule")]}
+
+    def _named_add(messages: list) -> str | None:
+        """'Add <one course>' -> the section to pass to add_course (one the student may take if possible)."""
+        texts = recent_user_texts(messages, 1)
+        target = add_request_target(texts[0]) if texts else None
+        if not target:
+            return None
+        rows = sections_named(target)
+        if not rows:
+            return None
+        if len(rows) == 1:
+            return rows[0]["section_id"]
+        allowed = [r for r in rows if svc.can_take(principal, r)]
+        return (allowed or rows)[0]["section_id"]
+
+    def direct_add(state: MessagesState):
+        """The user named one course: call add_course without the model. add_course still runs every check;
+        several sections -> its guard asks the numbered "which one?" question."""
+        call = {"name": "add_course", "args": {"section_id": _named_add(state["messages"])},
+                "id": "direct-add", "type": "tool_call"}
+        return {"messages": [AIMessage(content="", tool_calls=[call], name="direct_add")]}
 
     plan_tools = [t for t in tools if t.name == "plan_courses"]
     plan_only = llm.bind_tools(plan_tools) if plan_tools else None
@@ -310,7 +347,12 @@ def build_agent(principal: Principal, llm=None):
     builder.add_node("direct_choice", direct_choice)
     builder.add_node("direct_plan", direct_plan)
     builder.add_node("interest", interest)
-    builder.add_conditional_edges(START, route_start, ["assistant", "direct_choice", "direct_plan", "interest"])
+    builder.add_node("direct_add", direct_add)
+    builder.add_node("direct_schedule", direct_schedule)
+    builder.add_conditional_edges(START, route_start, ["assistant", "direct_choice", "direct_plan", "interest",
+                                                      "direct_add", "direct_schedule"])
+    builder.add_edge("direct_add", "tools")
+    builder.add_edge("direct_schedule", "tools")
     builder.add_conditional_edges("interest", after_interest, ["tools", "assistant"])
     builder.add_edge("direct_choice", "tools")
     builder.add_edge("direct_plan", "tools")

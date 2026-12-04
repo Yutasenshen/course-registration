@@ -93,7 +93,11 @@ table.data td.num { font-variant-numeric: tabular-nums; }
 .code { font-family: Consolas, "SFMono-Regular", monospace; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .empty { padding: 28px; text-align: center; color: var(--muted); }
 
-.search-row { display: flex; gap: 10px; margin-bottom: 14px; }
+.search-row { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.search-row .filter-select { width: auto; max-width: 260px; flex: 0 0 auto; }
+.search-row #search-input { flex: 1 1 220px; }
+.ge-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-size: 11px;
+  background: #eef2ff; color: #3b4bb8; vertical-align: 1px; }
 
 /* ---------- Weekly timetable ---------- */
 .timetable { display: grid; grid-template-columns: 52px repeat(5, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }

@@ -8,6 +8,7 @@ Defence in depth — every layer fails closed:
   4. Execute: rows returned as plain JSON-friendly values; errors sanitised
 TODO (task list): also connect with a database role that can only read course_catalog.
 """
+import re
 from datetime import date, time
 from decimal import Decimal
 
@@ -18,22 +19,37 @@ from app.db import pool
 
 ALLOWED_TABLES = {"course_catalog"}
 MAX_ROWS = 20
-CATALOG_COLUMNS = ("section_id, course_id, title, credits, term, capacity, instructor, "
-                   "day_of_week (1=Mon..7=Sun), start_time, end_time, room")
-EXAMPLE_SQL = ("SELECT DISTINCT section_id, title, day_of_week, start_time, end_time "
-               "FROM course_catalog WHERE day_of_week = 5")
+CATALOG_COLUMNS = ("section_id, course_id, title, credits, department (ET CS ME MI DT), "
+                   "level ('undergraduate', 'graduate', 'general'), ge_area (general education area 'A'..'F'), "
+                   "term, capacity, instructor, "
+                   "day ('M','T','W','R','F','S','U' = Mon..Sun), period ('1'..'10', 'A'..'D'), "
+                   "slot (day + period, e.g. 'W6'), start_time, end_time, room")
+EXAMPLE_SQL = "SELECT DISTINCT section_id, title, slot, room FROM course_catalog WHERE day = 'F'"
 # Added to every rejection: a 3B model fixes its call from an example, not from a parser message.
 HINT = (" Write ONE SQL SELECT on course_catalog, for example: " + EXAMPLE_SQL
-        + " . day_of_week is a number: 1=Mon 2=Tue 3=Wed 4=Thu 5=Fri 6=Sat 7=Sun.")
+        + " . day is one letter: M=Mon T=Tue W=Wed R=Thu F=Fri S=Sat U=Sun; period is text such as '6'.")
 
 
 class UnsafeQuery(ValueError):
     pass
 
 
+VIEW_COLUMNS = {"section_id", "course_id", "title", "credits", "department", "level", "ge_area", "term", "capacity",
+                "instructor", "day", "period", "slot", "start_time", "end_time", "room", "course_catalog"}
+
+
+def _fix_double_quotes(sql: str) -> str:
+    """Seen with Llama 3.2 3B: WHERE day = "F". In SQL "F" is a column name, so it failed.
+    A double-quoted word that is not a column of the view is meant as text: 'F'."""
+    def repl(m):
+        word = m.group(1)
+        return m.group(0) if word.lower() in VIEW_COLUMNS else "'" + word.replace("'", "''") + "'"
+    return re.sub(r'"([^"]*)"', repl, sql)
+
+
 def validate_catalog_select(sql: str) -> str:
     """Return a safe, normalised SQL string or raise UnsafeQuery."""
-    sql = (sql or "").strip().strip("`").removeprefix("sql").strip().rstrip(";")
+    sql = _fix_double_quotes((sql or "").strip().strip("`").removeprefix("sql").strip().rstrip(";"))
     first = sql.split(None, 1)[0].upper() if sql else ""
     if first not in ("SELECT", "WITH"):
         # Seen with Llama 3.2 3B: it passes the user's question ("What is taught on Friday?") as sql.

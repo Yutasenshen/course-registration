@@ -16,7 +16,7 @@ from tests.conftest import TEST_DB
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "mail"))   # gmail_server imports gmail_sender
 import gmail_server  # noqa: E402
 
-AMY = Principal(user_id=1, role="student", name="Amy Wang", student_id="S001")
+AMY = Principal(user_id=1, role="student", name="Amy Wang", student_id="B11202012")
 
 
 def outbox():
@@ -47,14 +47,15 @@ def run_worker():
 def test_commit_then_email(monkeypatch):
     sent = []
     fake_gmail(monkeypatch, sent)
-    assert svc.add_enrollment(AMY, "DB101-A")["ok"]
-    assert not svc.add_enrollment(AMY, "AI201-A")["ok"]                # conflict: rolled back, no event
+    assert svc.add_enrollment(AMY, "CS3009301")["ok"]
+    assert not svc.add_enrollment(AMY, "ET4209701")["ok"]              # conflict (T8): rolled back, no event
     assert run_worker() == {"sent": 1, "retry": 0, "failed": 0}
 
     to, subject, body = sent[0]
-    assert to == "amy@example.edu"                                       # recipient from the database
-    assert subject == "[Course Registration] DB101-A Database Systems confirmed"
-    assert "Mon 09:00-12:00  (R301)" in body and "now 6 credits" in body
+    assert to == "b11202012@example.edu"                                 # recipient from the database
+    assert subject == "[Course Registration] CS3009301 Operating Systems confirmed"
+    assert "M6  Mon 13:20-14:10  (TR-313)" in body and "T8  Tue 15:30-16:20  (TR-409-2)" in body
+    assert "Instructor:  Shin-Ming Cheng" in body and "now 3 credits" in body
     assert [(e["status"], e["gmail_message_id"]) for e in outbox()] == [("SENT", "msg-1")]
     assert run_worker() == {"sent": 0, "retry": 0, "failed": 0}         # never sent twice
 
@@ -63,7 +64,7 @@ def test_redirect_for_demos(monkeypatch):
     sent = []
     fake_gmail(monkeypatch, sent)
     monkeypatch.setenv("MAIL_REDIRECT_TO", "me@gmail.com")
-    svc.add_enrollment(AMY, "DB101-A")
+    svc.add_enrollment(AMY, "CS3009301")
     run_worker()
     assert sent[0][0] == "me@gmail.com"
 
@@ -71,7 +72,7 @@ def test_redirect_for_demos(monkeypatch):
 def test_gmail_error_retries_then_fails(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", TEST_DB)
     monkeypatch.setattr(gmail_server, "send_email", lambda *a: (_ for _ in ()).throw(ToolError("GMAIL_HTTP_503: busy")))
-    svc.add_enrollment(AMY, "DB101-A")
+    svc.add_enrollment(AMY, "CS3009301")
     for expected in ("PENDING", "PENDING", "FAILED"):
         run_worker()
         assert outbox()[0]["status"] == expected
@@ -84,7 +85,7 @@ def test_auth_error_stops_worker_and_keeps_event(monkeypatch):
     def no_token(*a):
         raise gmail_server.GmailAuthError("mail/token.json not found")
     monkeypatch.setattr(gmail_server, "send_email", no_token)
-    svc.add_enrollment(AMY, "DB101-A")
+    svc.add_enrollment(AMY, "CS3009301")
     try:
         run_worker()
         raise AssertionError("worker should stop")
@@ -97,8 +98,8 @@ def test_auth_error_stops_worker_and_keeps_event(monkeypatch):
 def test_drop_email_text(monkeypatch):
     sent = []
     fake_gmail(monkeypatch, sent)
-    svc.add_enrollment(AMY, "DB101-A")
-    svc.drop_enrollment(AMY, "DB101-A")
+    svc.add_enrollment(AMY, "CS3009301")
+    svc.drop_enrollment(AMY, "CS3009301")
     run_worker()
-    assert [s[1] for s in sent] == ["[Course Registration] DB101-A Database Systems confirmed",
-                                    "[Course Registration] DB101-A Database Systems dropped"]
+    assert [s[1] for s in sent] == ["[Course Registration] CS3009301 Operating Systems confirmed",
+                                    "[Course Registration] CS3009301 Operating Systems dropped"]

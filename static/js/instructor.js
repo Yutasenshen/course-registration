@@ -80,7 +80,7 @@ async function refreshAll() {
 
   initChat({
     greeting: `Hello ${me.name}. Ask me about your rosters or grades (in English).`,
-    examples: ['Show the roster of DB101-A', 'Give S003 an A in DB101-A'],
+    examples: ['List my sections', 'Show the roster of CS3026701', 'Give B11315027 an A in CS3026701'],
     onReply: refreshAll,
   });
 

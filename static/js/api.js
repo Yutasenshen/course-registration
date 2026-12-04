@@ -58,7 +58,18 @@ function errorMessage(err) {
     case 'CREDIT_LIMIT':
       return `Credit limit: ${d.current_credits} + ${d.section_credits} would exceed 18 credits.`;
     case 'SCHEDULE_CONFLICT':
-      return `Time conflict with ${d.conflict_with}${d.conflict_title ? ' (' + d.conflict_title + ')' : ''}.`;
+      return `Time conflict with ${d.conflict_with}${d.conflict_title ? ' (' + d.conflict_title + ')' : ''}`
+        + (d.conflict_slot ? `: both meet in ${d.conflict_slot}.` : '.');
+    case 'GRADUATE_ONLY':
+      return d.open_year
+        ? `Graduate course: open only to year ${d.open_year}+ undergraduates${d.open_own_dept ? ' of ' + d.department : ''}.`
+        : 'Graduate course: not open to undergraduate students.';
+    case 'UNDERGRADUATE_ONLY': return 'Master students can only take graduate courses.';
+    case 'DEPARTMENT_RESTRICTED':
+      return (d.only_depts && d.only_depts.length)
+        ? `Only students of ${d.only_depts.join(', ')} may take this section.`
+        : `Students of ${(d.excluded_depts || []).join(', ')} may not take this section.`;
+    case 'ID_PARITY': return `Only for students whose student ID ends in an ${d.id_parity} number.`;
     case 'ALREADY_ENROLLED':  return 'You are already enrolled in this section.';
     case 'SAME_COURSE':       return `You already take another section of this course (${d.existing_section}).`;
     case 'SECTION_FULL':      return 'This section is full.';

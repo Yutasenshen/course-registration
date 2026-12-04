@@ -5,66 +5,68 @@
 // Once the real backend works, set USE_MOCK = false in api.js; this file can stay.
 
 const MockServer = (() => {
-  const TERM = '2026-Fall';
-  const DB_KEY = 'mock_db_v1';
-  const SESSION_KEY = 'mock_session_v1';
+  const TERM = '1151';
+  const DB_KEY = 'mock_db_v2';
+  const SESSION_KEY = 'mock_session_v2';
 
-  /* ---------- seed data (mirrors db/seed.sql) ---------- */
+  /* NTUST periods -> clock times, and 'W6,W7' + room -> meeting objects (same shape as the API). */
+  const PERIODS = { 0: ['07:10', '08:00'], 1: ['08:10', '09:00'], 2: ['09:10', '10:00'], 3: ['10:20', '11:10'],
+    4: ['11:20', '12:10'], 5: ['12:20', '13:10'], 6: ['13:20', '14:10'], 7: ['14:20', '15:10'], 8: ['15:30', '16:20'],
+    9: ['16:30', '17:20'], 10: ['17:30', '18:20'], A: ['18:25', '19:15'], B: ['19:20', '20:10'], C: ['20:15', '21:05'],
+    D: ['21:10', '22:00'] };
+  const slots = (codes, room) => codes.split(',').map(code => ({
+    code, day: 'MTWRFSU'.indexOf(code[0]) + 1, period: code.slice(1),
+    start: PERIODS[code.slice(1)][0], end: PERIODS[code.slice(1)][1], room }));
+
+  /* ---------- seed data (a small part of db/seed.sql; eligibility rules are not simulated) ---------- */
   const SEED = {
     users: [
-      { username: 'student1', password: 'demo', role: 'student', id: 'S001' },
-      { username: 'student2', password: 'demo', role: 'student', id: 'S002' },
-      { username: 'teacher1', password: 'demo', role: 'instructor', id: 'T001' },
-      { username: 'teacher2', password: 'demo', role: 'instructor', id: 'T002' },
+      { username: 'B11202012', password: 'demo', role: 'student', id: 'B11202012' },
+      { username: 'B11315027', password: 'demo', role: 'student', id: 'B11315027' },
+      { username: 'T0192', password: 'demo', role: 'instructor', id: 'T0192' },
+      { username: 'T0141', password: 'demo', role: 'instructor', id: 'T0141' },
     ],
     students: {
-      S001: { name: 'Amy Wang', email: 'amy@example.edu' },
-      S002: { name: 'Ben Lee', email: 'ben@example.edu' },
-      S003: { name: 'Cathy Chen', email: 'cathy@example.edu' },
+      B11202012: { name: 'Amy Wang', email: 'b11202012@example.edu' },
+      B11315027: { name: 'Ben Lee', email: 'b11315027@example.edu' },
     },
     instructors: {
-      T001: { name: 'Dr. Lin', email: 'lin@example.edu' },
-      T002: { name: 'Dr. Chen', email: 'chen@example.edu' },
+      T0192: { name: 'Yu-Chi Lai', email: 't0192@example.edu' },
+      T0141: { name: 'Shin-Ming Cheng', email: 't0141@example.edu' },
+      T0079: { name: 'Jen-Wei Hsieh', email: 't0079@example.edu' },
+      T0154: { name: 'Tien-Ruey Hsiang', email: 't0154@example.edu' },
+      T0072: { name: 'Huei-Wen Ferng', email: 't0072@example.edu' },
+      T0127: { name: 'Peter S. Wang', email: 't0127@example.edu' },
+      T0066: { name: 'Hsing-Kuo Pao', email: 't0066@example.edu' },
+      T0160: { name: 'TU, YA-LUN', email: 't0160@example.edu' },
+      T0063: { name: 'HSIEH, LI-JEN', email: 't0063@example.edu' },
     },
     courses: {
-      DB101:  { title: 'Database Systems', credits: 3 },
-      AI201:  { title: 'Artificial Intelligence', credits: 3 },
-      WEB110: { title: 'Web Programming', credits: 3 },
-      CS102:  { title: 'Data Structures', credits: 3 },
-      CS210:  { title: 'Operating Systems', credits: 3 },
-      MA101:  { title: 'Linear Algebra', credits: 3 },
-      CN220:  { title: 'Computer Networks', credits: 3 },
-      NLP301: { title: 'Natural Language Processing', credits: 3 },
-      SE230:  { title: 'Software Engineering', credits: 2 },
-      ST150:  { title: 'Statistics', credits: 2 },
+      CS3003: { title: 'Discrete Mathematics', credits: 3 },
+      CS3004: { title: 'Introduction to Computer Networks', credits: 3 },
+      CS3009: { title: 'Operating Systems', credits: 3 },
+      CS3025: { title: 'Software Engineering', credits: 3 },
+      CS3026: { title: 'Introduction to Computer Graphics', credits: 3 },
+      CS3901: { title: 'Laboratory of Introduction to Computer Graphics', credits: 1 },
+      CS3008: { title: 'Introduction to Artificial Intelligence', credits: 3 },
+      DTG008: { title: 'Animation Appreciation Analysis and Script Design', credits: 2, ge_area: 'C' },
+      ET4209: { title: 'Semiconductor Devices', credits: 3 },
     },
-    // meetings: day 1 = Monday
     sections: {
-      'DB101-A':  { course: 'DB101',  instructor: 'T001', capacity: 40, meetings: [{ day: 1, start: '09:00', end: '12:00', room: 'R301' }] },
-      'DB101-B':  { course: 'DB101',  instructor: 'T001', capacity: 40, meetings: [{ day: 3, start: '13:00', end: '16:00', room: 'R301' }] },
-      'AI201-A':  { course: 'AI201',  instructor: 'T002', capacity: 35, meetings: [{ day: 1, start: '10:00', end: '12:00', room: 'R402' }, { day: 4, start: '10:00', end: '11:00', room: 'R402' }] },
-      'WEB110-A': { course: 'WEB110', instructor: 'T001', capacity: 30, meetings: [{ day: 1, start: '12:00', end: '15:00', room: 'Lab1' }] },
-      'CS102-A':  { course: 'CS102',  instructor: 'T002', capacity: 50, meetings: [{ day: 2, start: '09:00', end: '12:00', room: 'R201' }] },
-      'CS210-A':  { course: 'CS210',  instructor: 'T001', capacity: 50, meetings: [{ day: 4, start: '13:00', end: '16:00', room: 'R205' }] },
-      'MA101-A':  { course: 'MA101',  instructor: 'T002', capacity: 60, meetings: [{ day: 2, start: '13:00', end: '16:00', room: 'R101' }] },
-      'CN220-A':  { course: 'CN220',  instructor: 'T001', capacity: 40, meetings: [{ day: 5, start: '09:00', end: '12:00', room: 'R303' }] },
-      'NLP301-A': { course: 'NLP301', instructor: 'T002', capacity: 2,  meetings: [{ day: 3, start: '09:00', end: '12:00', room: 'R404' }] },
-      'SE230-A':  { course: 'SE230',  instructor: 'T001', capacity: 45, meetings: [{ day: 5, start: '13:00', end: '15:00', room: 'R206' }] },
-      'ST150-A':  { course: 'ST150',  instructor: 'T002', capacity: 60, meetings: [{ day: 3, start: '16:00', end: '18:00', room: 'R102' }] },
+      CS3003301: { course: 'CS3003', instructor: 'T0154', capacity: 80, meetings: slots('W9,R3,R4', 'TR-309') },
+      CS3004301: { course: 'CS3004', instructor: 'T0072', capacity: 51, meetings: [...slots('M1,M2', 'TR-410'), ...slots('W3', 'TR-212')] },
+      CS3009301: { course: 'CS3009', instructor: 'T0141', capacity: 55, meetings: [...slots('M6,M7', 'TR-313'), ...slots('T8', 'TR-409-2')] },
+      CS3009302: { course: 'CS3009', instructor: 'T0079', capacity: 53, meetings: slots('M6,M7,T8', 'TR-409-1') },
+      CS3025301: { course: 'CS3025', instructor: 'T0127', capacity: 55, meetings: slots('R6,R7,R8', 'TR-411') },
+      CS3026701: { course: 'CS3026', instructor: 'T0192', capacity: 53, meetings: slots('W6,W7,W8', 'LB-001') },
+      CS3901701: { course: 'CS3901', instructor: 'T0192', capacity: 55, meetings: slots('M9,M10', 'LB-001') },
+      CS3008701: { course: 'CS3008', instructor: 'T0066', capacity: 55, meetings: [...slots('T2', 'TR-211'), ...slots('R6,R7', 'T4-403')] },
+      DTG008301: { course: 'DTG008', instructor: 'T0160', capacity: 50, meetings: slots('T6,T7', 'TR-616') },
+      ET4209701: { course: 'ET4209', instructor: 'T0063', capacity: 55, meetings: [...slots('T8', 'IB-308'), ...slots('W3,W4', 'IB-308')] },
     },
-    // S002 starts with 16 credits → good for testing the 18-credit limit.
-    // NLP301-A is full (capacity 2).
-    enrollments: [
-      { student: 'S002', section: 'CS102-A',  grade: null },
-      { student: 'S002', section: 'MA101-A',  grade: null },
-      { student: 'S002', section: 'CS210-A',  grade: null },
-      { student: 'S002', section: 'CN220-A',  grade: null },
-      { student: 'S002', section: 'SE230-A',  grade: null },
-      { student: 'S002', section: 'ST150-A',  grade: null },
-      { student: 'S003', section: 'DB101-A',  grade: 'A-' },
-      { student: 'S003', section: 'NLP301-A', grade: null },
-      { student: 'S001', section: 'NLP301-A', grade: null },
-    ],
+    // Ben (B11315027) starts with 16 credits -> good for testing the 18-credit limit.
+    enrollments: ['CS3003301', 'CS3004301', 'CS3009301', 'CS3025301', 'CS3026701', 'CS3901701']
+      .map(section => ({ student: 'B11315027', section, grade: null })),
   };
 
   /* ---------- storage ---------- */
@@ -85,6 +87,7 @@ const MockServer = (() => {
     const c = db.courses[s.course];
     return {
       section_id: id, course_id: s.course, title: c.title, credits: c.credits, term: TERM,
+      level: c.ge_area ? 'general' : 'undergraduate', ge_area: c.ge_area || null,
       instructor: db.instructors[s.instructor].name, meetings: s.meetings,
       enrolled: db.enrollments.filter(e => e.section === id).length, capacity: s.capacity,
     };
@@ -100,13 +103,25 @@ const MockServer = (() => {
     const sections = myEnrollments(db, studentId).map(e => ({ ...sectionView(db, e.section), grade: e.grade }));
     return { term: TERM, total_credits: creditsOf(db, studentId), max_credits: 18, sections };
   }
-  function search(db, q) {
+  function search(db, q, dept, area) {
     const k = (q || '').trim().toLowerCase();
     return Object.keys(db.sections)
       .map(id => sectionView(db, id))
       .filter(v => !k || v.title.toLowerCase().includes(k) || v.section_id.toLowerCase().includes(k)
-        || v.course_id.toLowerCase().includes(k) || v.instructor.toLowerCase().includes(k));
+        || v.course_id.toLowerCase().includes(k) || v.instructor.toLowerCase().includes(k))
+      .filter(v => !dept || (dept === 'GEN' ? v.level === 'general' : v.course_id.startsWith(dept)))
+      .filter(v => !area || v.ge_area === area);
   }
+  const FILTERS = {
+    departments: [
+      { code: 'CS', name: 'Computer Science and Information Engineering', sections: 8 },
+      { code: 'ET', name: 'Electronic and Computer Engineering', sections: 1 },
+    ],
+    general: { code: 'GEN', name: 'General Education', sections: 1 },
+    areas: [['A', 'Humanities and Thinking'], ['B', 'Contemporary Civilization'], ['C', 'Aesthetics and Life Wisdom'],
+      ['D', 'Social Cultures and History'], ['E', 'Community and Relationship'], ['F', 'Nature Science and Life Science']]
+      .map(([area, name]) => ({ area, name, sections: area === 'C' ? 1 : 0 })),
+  };
 
   /* ---------- registration rules (spec section 6, same order) ---------- */
   function addEnrollment(db, me, rawId) {
@@ -128,10 +143,10 @@ const MockServer = (() => {
     for (const e of mine) {
       const other = db.sections[e.section];
       for (const a of other.meetings) for (const b of target.meetings) {
-        // overlap: same day and new.start < old.end and old.start < new.end
-        if (a.day === b.day && b.start < a.end && a.start < b.end) {
+        // overlap: both use the same class period (same weekday letter and period, e.g. W6)
+        if (a.code === b.code) {
           return fail(409, 'SCHEDULE_CONFLICT', {
-            conflict_with: e.section, conflict_title: db.courses[other.course].title,
+            conflict_with: e.section, conflict_title: db.courses[other.course].title, conflict_slot: a.code,
           });
         }
       }
@@ -179,13 +194,13 @@ const MockServer = (() => {
   }
 
   /* ---------- fake chatbot (keyword rules, NOT an LLM) ---------- */
-  const SECTION_RE = /\b([A-Z]{2,4}\d{3})(?:-([A-Z]))?\b/i;
+  const SECTION_RE = /\b([A-Z]{2}[0-9G]\d{2}[0-9A-Z])([0357]\d{2})?\b/i;   // CS3009 or CS3009301
 
   function findSections(db, text) {
     const m = text.match(SECTION_RE);
     if (m) {
       const course = m[1].toUpperCase();
-      if (m[2]) return [course + '-' + m[2].toUpperCase()].filter(id => db.sections[id]);
+      if (m[2]) return [course + m[2]].filter(id => db.sections[id]);
       return Object.keys(db.sections).filter(id => db.sections[id].course === course);
     }
     const words = text.toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
@@ -204,7 +219,7 @@ const MockServer = (() => {
 
     if (/\b(add|enroll|register|take)\b/.test(t)) {
       const ids = findSections(db, text);
-      if (!ids.length) return "I couldn't find that course. Try a course ID like DB101 or ask me to search.";
+      if (!ids.length) return "I couldn't find that course. Try a course code like CS3009301 or ask me to search.";
       if (ids.length > 1) return `There are ${ids.length} sections. Which one do you want?\n${list(ids)}`;
       const r = addEnrollment(db, me, ids[0]);
       if (r.data.ok) return `Registration confirmed: ${ids[0]}. You now have ${r.data.total_credits} credits. A confirmation email will be sent.`;
@@ -229,14 +244,14 @@ const MockServer = (() => {
       if (!ids.length) return `No courses match "${kw}".`;
       return `I found ${ids.length} section(s):\n${list(ids.slice(0, 8))}`;
     }
-    return 'I can help you add or drop courses. Try "Add Database Systems", "Drop AI201-A", "Find courses about data" or "Show my schedule".';
+    return 'I can help you add or drop courses. Try "Add Operating Systems", "Drop CS3009301", "Find courses about networks" or "Show my schedule".';
   }
 
   function chatInstructor(db, me, text) {
     const t = text.toLowerCase();
     const m = text.match(SECTION_RE);
-    const sectionId = m && m[2] ? `${m[1]}-${m[2]}`.toUpperCase() : null;
-    const studentM = text.match(/\bS\d{3}\b/i);
+    const sectionId = m && m[2] ? `${m[1]}${m[2]}`.toUpperCase() : null;
+    const studentM = text.match(/\b[BM]\d{8}\b/i);
     const gradeM = text.match(/(?:^|\s)(A\+|A-|A|B\+|B-|B|C\+|C-|C|D|F)(?=\s|$|[.,!])/);
 
     if (/\b(grade|give|set|assign|update)\b/.test(t) && studentM && gradeM && sectionId) {
@@ -245,14 +260,14 @@ const MockServer = (() => {
       return `Could not save the grade: ${errorMessage({ data: r.data, status: r.status })}`;
     }
     if (/\b(roster|students|who|enrolled|list)\b/.test(t)) {
-      if (!sectionId) return 'Which section? For example: "Show the roster of DB101-A".';
+      if (!sectionId) return 'Which section? For example: "Show the roster of CS3026701".';
       const r = roster(db, me, sectionId);
       if (!r.data.students) return errorMessage({ data: r.data, status: r.status });
       if (!r.data.students.length) return `No students in ${sectionId} yet.`;
       return `${sectionId} has ${r.data.students.length} student(s):\n` +
         r.data.students.map(s => `• ${s.student_id} ${s.name} — ${s.grade || 'no grade'}`).join('\n');
     }
-    return 'Try "Show the roster of DB101-A" or "Give S003 an A in DB101-A".';
+    return 'Try "Show the roster of CS3026701" or "Give B11315027 an A in CS3026701".';
   }
 
   /* ---------- router ---------- */
@@ -265,7 +280,8 @@ const MockServer = (() => {
     let m;
 
     if (method === 'POST' && path === '/api/login') {
-      const u = db.users.find(x => x.username === body.username && x.password === body.password);
+      const u = db.users.find(x => x.username.toUpperCase() === String(body.username).toUpperCase()
+        && x.password === body.password);
       if (!u) return fail(401, 'BAD_LOGIN');
       const name = u.role === 'student' ? db.students[u.id].name : db.instructors[u.id].name;
       sessionStorage.setItem(SESSION_KEY, JSON.stringify({ id: u.id, role: u.role, name }));
@@ -275,7 +291,8 @@ const MockServer = (() => {
 
     if (method === 'POST' && path === '/api/logout') { sessionStorage.removeItem(SESSION_KEY); return ok({ ok: true }); }
     if (method === 'GET' && path === '/api/me') return ok({ user_id: me.id, name: me.name, role: me.role });
-    if (method === 'GET' && path === '/api/courses') return ok(search(db, params.get('q')));
+    if (method === 'GET' && path === '/api/courses') return ok(search(db, params.get('q'), params.get('dept'), params.get('area')));
+    if (method === 'GET' && path === '/api/course-filters') return ok(FILTERS);
 
     if (path === '/api/enrollments' && method === 'GET') {
       if (me.role !== 'student') return fail(403, 'FORBIDDEN');

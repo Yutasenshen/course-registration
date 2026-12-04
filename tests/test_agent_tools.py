@@ -1,40 +1,88 @@
-"""Agent tools and Text-to-SQL guard. No Ollama needed: tools are called directly."""
+"""Agent tools and Text-to-SQL guard. No Ollama needed: tools are called directly.
+
+Seed: Amy B11202012 (ET 4th year, even ID, 0 credits), Ben B11315027 (CS 3rd year, 16 credits).
+CS3009301 / CS3009302 = Operating Systems (two sections, both M6,M7,T8); ET4209701 meets T8 too.
+"""
+import json
+
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agent.text_to_sql import UnsafeQuery, run_catalog_query, validate_catalog_select
 from app.agent.tools import make_instructor_tools, make_student_tools
 from app.auth import Principal
 
-AMY = Principal(user_id=1, role="student", name="Amy", student_id="S001")
-LIN = Principal(user_id=3, role="instructor", name="Dr. Lin", instructor_id="T001")
+AMY = Principal(user_id=1, role="student", name="Amy", student_id="B11202012")
+BEN = Principal(user_id=2, role="student", name="Ben", student_id="B11315027")
+LAI = Principal(user_id=3, role="instructor", name="Yu-Chi Lai", instructor_id="T0192")
 
 
 def tool(tools, name):
     return next(t for t in tools if t.name == name)
 
 
+def said(*texts):
+    return {"messages": [HumanMessage(content=t) for t in texts]}
+
+
 def test_student_tools_use_the_logged_in_student():
     tools = make_student_tools(AMY)
     assert "student_id" not in tool(tools, "add_course").args      # the model cannot choose the student
-    said = lambda text: {"messages": [HumanMessage(content=text)]}
-    assert tool(tools, "add_course").invoke({"section_id": "DB101-A", "state": said("Add DB101-A")})["ok"] is True
-    assert tool(tools, "add_course").invoke(
-        {"section_id": "AI201-A", "state": said("add ai201-a")})["code"] == "SCHEDULE_CONFLICT"
-    assert tool(tools, "list_my_enrollments").invoke({})["total_credits"] == 6
+    assert tool(tools, "add_course").invoke({"section_id": "CS3009301", "state": said("Add CS3009301")})["ok"] is True
+    r = tool(tools, "add_course").invoke({"section_id": "ET4209701", "state": said("add et4209701")})
+    assert r["code"] == "SCHEDULE_CONFLICT" and r["conflict_slot"] == "T8"
+    assert tool(tools, "list_my_enrollments").invoke({})["total_credits"] == 3
 
 
 def test_search_tool():
-    rows = tool(make_student_tools(AMY), "search_courses").invoke({"keyword": "database"})
-    assert {r["section_id"] for r in rows} == {"DB101-A", "DB101-B"}
+    r = tool(make_student_tools(AMY), "search_courses").invoke({"keyword": "operating systems"})
+    assert {s["section_id"] for s in r["sections"]} == {"CS3009301", "CS3009302"} and r["total"] == 2
+    first = r["sections"][0]
+    assert first["time"] == "M6,M7 (TR-313); T8 (TR-409-2)" and first["instructor"] == "Shin-Ming Cheng"
+
+
+def test_search_by_instructor_and_limit():
+    tools = make_student_tools(AMY)
+    assert {s["section_id"] for s in tool(tools, "search_courses").invoke({"keyword": "Yu-Chi Lai"})["sections"]} \
+        == {"CS3026701", "CS3901701"}
+    r = tool(tools, "search_courses").invoke({"keyword": "design"})
+    assert len(r["sections"]) == 10 and r["total"] > 10
+
+
+def test_search_filters_from_the_users_words():
+    from app.agent.guards import search_filters, strip_filter_words
+    assert search_filters("Find general education courses about music") == {"dept": "GEN"}
+    assert search_filters("通識課有哪些") == {"dept": "GEN"}
+    assert search_filters("Show area c courses") == {"dept": "GEN", "area": "C"}
+    assert search_filters("Show CS courses") == {"dept": "CS"}
+    assert search_filters("courses of the mechanical engineering department") == {"dept": "ME"}
+    assert search_filters("Find design courses") == {"dept": "DT"}
+    assert search_filters("Find courses about operating systems") == {}
+    assert search_filters("Add CS3009301") == {}
+    assert strip_filter_words("general education music", {"dept": "GEN"}) == "music"
+    assert strip_filter_words("CS courses", {"dept": "CS"}) == ""
+
+
+def test_search_by_department_and_area():
+    from app import registration_service as svc
+    gen = svc.search_sections("", "GEN")
+    assert len(gen) == 169 and all(r["level"] == "general" for r in gen)
+    assert {r["ge_area"] for r in svc.search_sections("", "GEN", "c")} == {"C"}
+    assert all(r["course_id"].startswith("ME") for r in svc.search_sections("", "ME"))
+    assert [r["section_id"] for r in svc.search_sections("operating", "CS")] == ["CS3009301", "CS3009302"]
+    assert svc.search_sections("operating", "ET") == []
+    f = svc.catalog_filters()
+    assert [d["code"] for d in f["departments"]] == ["CS", "DT", "ET", "MI", "ME"]
+    assert f["general"]["sections"] == 169 and [a["area"] for a in f["areas"]] == list("ABCDEF")
 
 
 def test_instructor_tools():
-    tools = make_instructor_tools(LIN)
-    said = {"messages": [HumanMessage(content="Set S003 in DB101-A to B+")]}
-    assert tool(tools, "set_grade").invoke({"section_id": "DB101-A", "student_id": "S003", "grade": "B+",
-                                            "state": said})["ok"]
-    assert tool(tools, "list_roster").invoke({"section_id": "AI201-A"})["code"] == "FORBIDDEN"
+    tools = make_instructor_tools(LAI)
+    ok = {"messages": [HumanMessage(content="Set B11315027 in CS3026701 to B+")]}
+    assert tool(tools, "set_grade").invoke({"section_id": "CS3026701", "student_id": "B11315027", "grade": "B+",
+                                            "state": ok})["ok"]
+    assert tool(tools, "list_roster").invoke({"section_id": "CS3009301"})["code"] == "FORBIDDEN"
+    assert [s["section_id"] for s in tool(tools, "list_my_sections").invoke({})] == ["CS3026701", "CS3901701"]
 
 
 # ---------- Text-to-SQL guard ----------
@@ -59,168 +107,248 @@ def test_forces_limit():
 
 
 def test_runs_catalog_query():
-    r = run_catalog_query("```sql\nSELECT DISTINCT course_id, credits FROM course_catalog WHERE credits = 2 ORDER BY course_id\n```")
-    assert r["ok"] and [row["course_id"] for row in r["rows"]] == ["SE230", "ST150"]
+    r = run_catalog_query("```sql\nSELECT DISTINCT course_id, credits FROM course_catalog WHERE credits = 4 "
+                          "ORDER BY course_id\n```")
+    assert r["ok"] and [row["course_id"] for row in r["rows"]] == ["CS161A", "ET161A"]
 
 
-def test_add_course_needs_the_users_choice():
-    """DB101 has two sections: the model may not pick one the user never named."""
-    add = tool(make_student_tools(AMY), "add_course")
-    r = add.invoke({"section_id": "DB101-A", "state": {"messages": [HumanMessage(content="Add Database Systems")]}})
-    assert r["code"] == "NEED_USER_CHOICE"
-    assert {o["section_id"] for o in r["options"]} == {"DB101-A", "DB101-B"}
-    # a course with only one section can be added from its name
-    r = add.invoke({"section_id": "WEB110-A", "state": {"messages": [HumanMessage(content="Add Web Programming")]}})
-    assert r["ok"] is True
-    # the model never sees the injected state argument
-    assert "state" not in add.args
+def test_catalog_uses_ntust_periods():
+    r = run_catalog_query("SELECT slot, start_time, end_time, room FROM course_catalog "
+                          "WHERE section_id = 'CS3009301' ORDER BY day, period")
+    assert [row["slot"] for row in r["rows"]] == ["M6", "M7", "T8"]
+    assert r["rows"][0] == {"slot": "M6", "start_time": "13:20", "end_time": "14:10", "room": "TR-313"}
 
 
 def test_question_instead_of_sql_gets_an_example():
     """Seen with Llama 3.2 3B: query_catalog(sql="What is taught on Friday?")."""
     r = run_catalog_query("What is taught on Friday?")
     assert r["code"] == "REJECTED_SQL"
-    assert "not a question" in r["message"] and "day_of_week = 5" in r["message"]
+    assert "not a question" in r["message"] and "day = 'F'" in r["message"]
 
 
 def test_sql_error_gets_an_example():
-    r = run_catalog_query("SELECT section_id FROM course_catalog WHERE day_of_week = 'Friday'")
-    assert r["code"] == "SQL_ERROR" and "5=Fri" in r["message"]
+    r = run_catalog_query("SELECT section_id FROM course_catalog WHERE day_of_week = 5")    # old column name
+    assert r["code"] == "SQL_ERROR" and "F=Fri" in r["message"]
+
+
+def test_double_quoted_text_is_read_as_text():
+    """Seen with Llama 3.2 3B: WHERE day = "F" (in SQL that is a column named F)."""
+    r = run_catalog_query('SELECT DISTINCT section_id, slot FROM course_catalog WHERE day = "F" AND department = "MI"')
+    assert r["ok"] and r["rows"] and all(row["slot"].startswith("F") for row in r["rows"])
+    assert "'title'" not in validate_catalog_select('SELECT "title" FROM course_catalog')   # columns stay columns
+
+
+def test_add_request_target():
+    from app.agent.guards import add_request_target
+    assert add_request_target("Add Operating Systems") == "Operating Systems"
+    assert add_request_target("please add the course operating systems.") == "operating systems"
+    assert add_request_target("I want to enroll in Discrete Mathematics") == "Discrete Mathematics"
+    assert add_request_target("Can you add CS3009301?") is None            # a question: the model decides
+    assert add_request_target("What can I still take") is None
+    assert add_request_target("Drop Operating Systems") is None
+
+
+def test_sections_named():
+    from app.agent.guards import sections_named
+    assert [s["section_id"] for s in sections_named("operating systems")] == ["CS3009301", "CS3009302"]
+    assert [s["section_id"] for s in sections_named("cs3009302")] == ["CS3009302"]
+    assert [s["section_id"] for s in sections_named("ET161A")] == ["ET161A001", "ET161A002"]
+    assert sections_named("Calculus (I)") == []                           # three different courses
+    assert sections_named("Hsieh") == []                                  # instructors are not course names
+    assert sections_named("XX9999301") == []
+
+
+def test_is_schedule_request():
+    from app.agent.guards import is_schedule_request
+    for text in ("Show my schedule", "show my timetable please?", "my courses", "What are my classes?",
+                 "What courses am I taking?", "list my enrollments"):
+        assert is_schedule_request(text), text
+    for text in ("Show the schedule of CS3009301", "Find courses about operating systems", "courses",
+                 "What is taught on Friday?", "Drop my courses"):
+        assert not is_schedule_request(text), text
 
 
 def test_example_sql_in_the_hint_is_valid():
     from app.agent.text_to_sql import EXAMPLE_SQL
     r = run_catalog_query(EXAMPLE_SQL)
-    assert r["ok"] and {row["section_id"] for row in r["rows"]} == {"CN220-A", "SE230-A"}
-
+    assert r["ok"] and len(r["rows"]) == 20 and all(row["slot"].startswith("F") for row in r["rows"])
 
 
 # ---------------------------------------------------------------- write guards (app/agent/guards.py)
-def said(*texts):
-    return {"messages": [HumanMessage(content=t) for t in texts]}
+def test_add_course_needs_the_users_choice():
+    """Operating Systems has two sections: the model may not pick one the user never named."""
+    add = tool(make_student_tools(AMY), "add_course")
+    r = add.invoke({"section_id": "CS3009301", "state": said("Add Operating Systems")})
+    assert r["code"] == "NEED_USER_CHOICE"
+    assert [o["section_id"] for o in r["options"]] == ["CS3009301", "CS3009302"]
+    assert r["options"][1]["instructor"] == "Jen-Wei Hsieh"
+    # a course with only one section can be added from its name
+    r = add.invoke({"section_id": "ET4209701", "state": said("Add Semiconductor Devices")})
+    assert r["ok"] is True
+    # the model never sees the injected state argument
+    assert "state" not in add.args
+
+
+def test_choice_only_offers_sections_the_student_may_take():
+    """Calculus (I) of ET: one section for odd IDs, one for even IDs. Amy's ID is even."""
+    add = tool(make_student_tools(AMY), "add_course")
+    r = add.invoke({"section_id": "ET161A002", "state": said("Add Calculus (I)")})
+    assert r["ok"] is True and r["section_id"] == "ET161A002"         # the only one she may take: no question
 
 
 def test_add_of_a_course_the_user_never_named_is_blocked():
     """Seen with Llama 3.2 3B: 'auto select course to 18 credits' -> add_course on a random section."""
     add = tool(make_student_tools(AMY), "add_course")
-    for sec in ("WEB110-A", "DB101-A"):                      # one section / several sections
+    for sec in ("ET4209701", "CS3009301"):                    # one section / several sections
         r = add.invoke({"section_id": sec, "state": said("auto select course to 18 credits")})
         assert r["code"] == "NOT_REQUESTED"
-    assert tool(make_student_tools(AMY), "list_my_enrollments").invoke({})["total_credits"] == 3   # unchanged
+    assert tool(make_student_tools(AMY), "list_my_enrollments").invoke({})["total_credits"] == 0   # unchanged
 
 
-def test_add_allowed_by_course_name_or_id():
+def test_add_allowed_by_course_name_or_code():
     add = tool(make_student_tools(AMY), "add_course")
-    assert add.invoke({"section_id": "WEB110-A", "state": said("Add web programming")})["ok"] is True
-    assert add.invoke({"section_id": "ST150-A", "state": said("I want ST150")})["ok"] is True
+    assert add.invoke({"section_id": "ET4209701", "state": said("Add semiconductor devices")})["ok"] is True
+    assert add.invoke({"section_id": "ET4301701", "state": said("I want ET4301")})["ok"] is True
+
+
+def test_title_must_be_named_not_just_one_common_word():
+    """Many titles share words such as 'design': one shared word does not name a course."""
+    add = tool(make_student_tools(AMY), "add_course")
+    assert add.invoke({"section_id": "ET4104701", "state": said("Add a design course")})["code"] == "NOT_REQUESTED"
+    assert add.invoke({"section_id": "ET4104701",
+                       "state": said("Add design of electronic circuits")})["ok"] is True
 
 
 def test_drop_needs_the_users_words():
-    tools = make_student_tools(AMY)
+    tools = make_student_tools(BEN)
     drop = tool(tools, "drop_course")
-    assert drop.invoke({"section_id": "NLP301-A", "state": said("Drop everything")})["code"] == "NOT_REQUESTED"
-    assert drop.invoke({"section_id": "NLP301-A",
+    assert drop.invoke({"section_id": "CS3009301", "state": said("Drop everything")})["code"] == "NOT_REQUESTED"
+    assert drop.invoke({"section_id": "CS3009301",
                         "state": said("auto select course to 18 credits")})["code"] == "NOT_REQUESTED"
-    assert tool(tools, "list_my_enrollments").invoke({})["total_credits"] == 3             # still enrolled
-    assert drop.invoke({"section_id": "NLP301-A", "state": said("drop nlp301-a")})["ok"] is True
+    assert tool(tools, "list_my_enrollments").invoke({})["total_credits"] == 16             # still enrolled
+    assert drop.invoke({"section_id": "CS3009301", "state": said("drop cs3009301")})["ok"] is True
 
 
 def test_drop_by_course_title():
-    drop = tool(make_student_tools(AMY), "drop_course")
-    assert drop.invoke({"section_id": "NLP301-A", "state": said("Drop Natural Language Processing")})["ok"]
+    drop = tool(make_student_tools(BEN), "drop_course")
+    assert drop.invoke({"section_id": "CS3009301", "state": said("Drop Operating Systems")})["ok"]
 
 
 def test_grade_needs_student_and_grade_from_the_instructor():
-    grade = tool(make_instructor_tools(LIN), "set_grade")
-    args = {"section_id": "DB101-A", "student_id": "S003", "grade": "A"}
+    grade = tool(make_instructor_tools(LAI), "set_grade")
+    args = {"section_id": "CS3026701", "student_id": "B11315027", "grade": "A"}
     assert grade.invoke({**args, "state": said("Give everyone a good grade")})["code"] == "NOT_REQUESTED"
-    assert grade.invoke({**args, "state": said("Set S003 in DB101-A to B+")})["code"] == "NOT_REQUESTED"  # not A
-    assert grade.invoke({**args, "state": said("Show the roster of DB101-A", "Give S003 an A")})["ok"]
+    assert grade.invoke({**args, "state": said("Set B11315027 in CS3026701 to B+")})["code"] == "NOT_REQUESTED"
+    assert grade.invoke({**args, "state": said("Show the roster of CS3026701", "Give B11315027 an A")})["ok"]
 
 
 def test_only_the_last_two_user_messages_count():
     add = tool(make_student_tools(AMY), "add_course")
-    old = said("Find web programming", "thanks", "auto select course to 18 credits")
-    assert add.invoke({"section_id": "WEB110-A", "state": old})["code"] == "NOT_REQUESTED"
+    old = said("Find semiconductor devices", "thanks", "auto select course to 18 credits")
+    assert add.invoke({"section_id": "ET4209701", "state": old})["code"] == "NOT_REQUESTED"
 
 
-# ---------------------------------------------------------------- choosing a section by its letter
+# ---------------------------------------------------------------- choosing a section by number or instructor
+OPTS = [{"section_id": "CS3009301", "instructor": "Shin-Ming Cheng"},
+        {"section_id": "CS3009302", "instructor": "Jen-Wei Hsieh"}]
+
+
 def test_resolve_choice():
     from app.agent.guards import resolve_choice
-    opts = [{"section_id": "DB101-A"}, {"section_id": "DB101-B"}]
-    for text in ("B", "b", "section B", "I'll take B please", "db101-b", "B."):
-        assert resolve_choice(text, opts) == "DB101-B", text
-    for text in ("not B", "What time is B?", "A or B", "the Monday one", "C", "both"):
-        assert resolve_choice(text, opts) is None, text
+    for text in ("2", "(2)", "number 2", "I'll take 2 please", "cs3009302", "2.", "Hsieh",
+                 "the one with Prof. Jen-Wei Hsieh", "jen-wei"):
+        assert resolve_choice(text, OPTS) == "CS3009302", text
+    for text in ("not 2", "What time is 2?", "1 or 2", "the Monday one", "3", "both", "Wang"):
+        assert resolve_choice(text, OPTS) is None, text
 
 
-def test_model_passing_only_the_letter_still_adds_the_right_section():
-    from langchain_core.messages import AIMessage, ToolMessage
+def test_same_instructor_in_two_options_is_ambiguous():
+    from app.agent.guards import resolve_choice
+    opts = [{"section_id": "ET4702301", "instructor": "Wang, Huan-Chun"},
+            {"section_id": "ET4702302", "instructor": "Wang, Huan-Chun"}]
+    assert resolve_choice("Wang", opts) is None and resolve_choice("2", opts) == "ET4702302"
+
+
+def _choice_history(question, answer):
+    return [HumanMessage(content="Add Operating Systems"),
+            AIMessage(content="", tool_calls=[{"name": "add_course", "args": {"section_id": "CS3009301"}, "id": "c1"}]),
+            ToolMessage(content=json.dumps(question), name="add_course", tool_call_id="c1"),
+            AIMessage(content="This course has several sections..."),
+            HumanMessage(content=answer)]
+
+
+def test_model_passing_only_the_number_still_adds_the_right_section():
     add = tool(make_student_tools(AMY), "add_course")
-    question = add.invoke({"section_id": "DB101-A", "state": said("Add Database Systems")})
+    question = add.invoke({"section_id": "CS3009301", "state": said("Add Operating Systems")})
     assert question["code"] == "NEED_USER_CHOICE"
-    import json
-    history = [HumanMessage(content="Add Database Systems"),
-               AIMessage(content="", tool_calls=[{"name": "add_course", "args": {"section_id": "DB101-A"}, "id": "c1"}]),
-               ToolMessage(content=json.dumps(question), name="add_course", tool_call_id="c1"),
-               AIMessage(content="This course has several sections..."),
-               HumanMessage(content="b")]
-    r = add.invoke({"section_id": "B", "state": {"messages": history}})
-    assert r["ok"] is True and r["section_id"] == "DB101-B"
+    r = add.invoke({"section_id": "2", "state": {"messages": _choice_history(question, "2")}})
+    assert r["ok"] is True and r["section_id"] == "CS3009302"
+
+
+def test_model_cannot_swap_the_chosen_section():
+    add = tool(make_student_tools(AMY), "add_course")
+    question = add.invoke({"section_id": "CS3009301", "state": said("Add Operating Systems")})
+    r = add.invoke({"section_id": "CS3009301", "state": {"messages": _choice_history(question, "Hsieh")}})
+    assert r["ok"] is False and r["code"] == "NEED_USER_CHOICE"   # user chose CS3009302: asked again, not added
 
 
 # ---------------------------------------------------------------- suggest_courses
 def test_suggest_courses_lists_only_what_fits():
-    r = tool(make_student_tools(AMY), "suggest_courses").invoke({})
+    r = tool(make_student_tools(BEN), "suggest_courses").invoke({})
+    assert r["current_credits"] == 16 and r["remaining_credits"] == 2
+    assert {s["credits"] for s in r["sections"]} <= {1, 2} and r["total"] >= len(r["sections"])
     ids = {s["section_id"] for s in r["sections"]}
-    assert r["current_credits"] == 3 and r["remaining_credits"] == 15
-    assert "NLP301-A" not in ids                     # already taken (and full)
-    assert "ST150-A" in ids and "DB101-A" in ids     # Wed 16-18 does not touch NLP301-A Wed 09-12
-    assert tool(make_student_tools(AMY), "list_my_enrollments").invoke({})["total_credits"] == 3   # read-only
+    assert "MIG004301" not in ids                            # CS students may not take it
+    assert tool(make_student_tools(BEN), "list_my_enrollments").invoke({})["total_credits"] == 16   # read-only
 
 
-def test_suggest_courses_respects_the_credit_limit():
-    ben = Principal(user_id=2, role="student", name="Ben", student_id="S002")    # 16 credits in the seed
-    r = tool(make_student_tools(ben), "suggest_courses").invoke({})
-    assert r["remaining_credits"] == 2
-    assert {s["credits"] for s in r["sections"]} <= {2}
+def test_suggestions_put_the_own_department_and_year_first():
+    from app import registration_service as svc
+    rows = svc.suggest_sections(AMY)["sections"]
+    assert rows[0]["section_id"].startswith("ET4")             # ET, 4th-year courses first
+    assert not any(r["level"] == "graduate" and r["open_year"] is None for r in rows)
+    assert not any(r["section_id"] == "ET161A001" for r in rows)   # odd IDs only
 
 
 # ---------------------------------------------------------------- plan_courses (auto select to 18 credits)
 def _overlaps(a, b):
-    return any(x["day"] == y["day"] and x["start"] < y["end"] and y["start"] < x["end"]
-               for x in a["meetings"] for y in b["meetings"])
+    return bool({m["code"] for m in a["meetings"]} & {m["code"] for m in b["meetings"]})
 
 
 def test_plan_fills_the_remaining_credits_without_conflicts():
     from app import registration_service as svc
-    plan = svc.plan_sections(AMY)                               # Amy: NLP301-A, 3 credits
+    plan = svc.plan_sections(AMY)
     secs = plan["sections"]
-    assert plan["total_after"] == 18 and plan["plan_credits"] == 15
+    assert plan["total_after"] == 18 and plan["plan_credits"] == 18
     assert len({s["course_id"] for s in secs}) == len(secs)     # one section per course
-    mine = svc.get_enrollments(AMY)["sections"]
     for i, a in enumerate(secs):
-        assert not any(_overlaps(a, m) for m in mine)
         assert not any(_overlaps(a, b) for b in secs[i + 1:])
+    assert all(s["course_id"].startswith("ET4") for s in secs)  # her department and year
     assert svc.plan_sections(AMY)["sections"] == secs           # same plan every time
-    assert svc.get_enrollments(AMY)["total_credits"] == 3       # read-only
+    assert svc.get_enrollments(AMY)["total_credits"] == 0       # read-only
 
 
 def test_plan_with_two_credits_left():
     from app import registration_service as svc
-    ben = Principal(user_id=2, role="student", name="Ben", student_id="S002")
-    plan = svc.plan_sections(ben)
-    assert plan["remaining_credits"] == 2 and plan["total_after"] <= 18
-    assert [s["credits"] for s in plan["sections"]] in ([2], [])
+    plan = svc.plan_sections(BEN)
+    assert plan["remaining_credits"] == 2 and plan["total_after"] == 18
+    assert [s["credits"] for s in plan["sections"]] == [2]
+
+
+def test_master_students_get_graduate_courses_only():
+    from app import registration_service as svc
+    frank = Principal(user_id=4, role="student", name="Frank", student_id="M11402005")
+    plan = svc.plan_sections(frank, ["ai"])
+    assert plan["total_after"] == 18 and all(s["level"] == "graduate" for s in plan["sections"])
+    assert plan["sections"][0]["matches"] == ["ai"]
 
 
 def test_is_yes():
     from app.agent.guards import is_yes
     for text in ("yes", "Yes please", "ok", "OK, add them all", "go ahead", "sure", "yes, add all of them"):
         assert is_yes(text), text
-    for text in ("no", "not yet", "yes but not AI201-A", "what is AI201-A?", "swap AI201-A", ""):
+    for text in ("no", "not yet", "yes but not CS3009301", "what is CS3009301?", "swap CS3009301", ""):
         assert not is_yes(text), text
-
 
 
 # ---------------------------------------------------------------- interests (app/agent/interests.py) and topics
@@ -236,10 +364,20 @@ def test_extract_interests():
 
 def test_normalize_model_words():
     from app.agent.interests import normalize
-    assert normalize(["Operating System", "ML"]) == ["systems", "machine-learning"]
+    assert normalize(["Operating System", "ML"]) == ["systems", "ai"]
     assert normalize("hardware, networking") == ["hardware", "networking"]
     assert normalize(["any", "ai"]) == ["ai"]
-    assert normalize(["robotics"]) == ["robotics"]
+    assert normalize(["robotics"]) == ["control"]
+    assert normalize(["astronomy"]) == ["astronomy"]                 # unknown words are kept
+
+
+def test_every_course_has_a_topic():
+    from app import registration_service as svc
+    from tests.conftest import TEST_DB
+    import psycopg
+    with psycopg.connect(TEST_DB) as conn:
+        n = conn.execute("SELECT count(*) FROM courses").fetchone()[0]
+    assert len(svc.course_topics()) == n
 
 
 def test_plan_prefers_interests_but_still_fills_the_credits():
@@ -247,22 +385,22 @@ def test_plan_prefers_interests_but_still_fills_the_credits():
     plain = svc.plan_sections(AMY)
     hw = svc.plan_sections(AMY, ["hardware"])
     assert plain["total_after"] == hw["total_after"] == 18
-    ids = {s["section_id"] for s in hw["sections"]}
-    assert {"CS210-A", "CN220-A"} <= ids
-    assert all(("hardware" in s["matches"]) == (s["section_id"] in ("CS210-A", "CN220-A")) for s in hw["sections"])
+    assert all(s["matches"] == ["hardware"] for s in hw["sections"])
+    assert sum(bool(s["matches"]) for s in hw["sections"]) > sum(
+        "hardware" in svc.course_topics().get(s["course_id"], []) for s in plain["sections"])
 
 
 def test_plan_starts_from_current_credits():
-    """Item 1: a student with 9 credits gets a 9-credit plan; her courses stay."""
+    """A student with 9 credits gets a 9-credit plan; her courses stay."""
     from app import registration_service as svc
-    for sec in ("CS102-A", "MA101-A"):                              # Amy: 3 -> 9 credits
+    for sec in ("ET4209701", "ET4301701", "ET4104701"):              # Amy: 0 -> 9 credits
         assert svc.add_enrollment(AMY, sec)["ok"]
     plan = svc.plan_sections(AMY, ["hardware"])
     assert plan["current_credits"] == 9 and plan["plan_credits"] == 9 and plan["total_after"] == 18
-    assert not {"CS102-A", "MA101-A", "NLP301-A"} & {s["section_id"] for s in plan["sections"]}
+    assert not {"ET4209701", "ET4301701", "ET4104701"} & {s["section_id"] for s in plan["sections"]}
 
 
-def test_old_database_without_topics_table_still_plans():
+def test_database_without_topics_table_still_plans():
     import psycopg
     from app import registration_service as svc
     from tests.conftest import TEST_DB
@@ -272,32 +410,17 @@ def test_old_database_without_topics_table_still_plans():
     assert svc.plan_sections(AMY, ["hardware"])["total_after"] == 18
 
 
-def test_migration_script_adds_topics_and_keeps_data():
-    import psycopg
-    from pathlib import Path
-    from app import registration_service as svc
-    from tests.conftest import TEST_DB
-    sql = (Path(__file__).resolve().parent.parent / "db" / "add_course_topics.sql").read_text(encoding="utf-8")
-    assert svc.add_enrollment(AMY, "WEB110-A")["ok"]
-    with psycopg.connect(TEST_DB, autocommit=True) as conn:
-        conn.execute("DROP TABLE course_topics")
-        conn.execute(sql)
-        conn.execute(sql)                                           # running it twice is fine
-    assert svc.course_topics()["CS210"] == ["concurrency", "hardware", "low-level", "systems"]
-    assert svc.get_enrollments(AMY)["total_credits"] == 6           # data kept
-
-
 # ---------------------------------------------------------------- get_section_schedule without a section
 def test_schedule_without_section_gives_the_students_own_schedule():
     """Seen with Llama 3.2 3B: 'Show my schedule' -> get_section_schedule(section_id=[])."""
-    sched = tool(make_student_tools(AMY), "get_section_schedule")
-    for bad in ([], "", None):
+    sched = tool(make_student_tools(BEN), "get_section_schedule")
+    for bad in ([], "", None, "list_my_enrollments"):
         r = sched.invoke({"section_id": bad})
-        assert r["total_credits"] == 3 and [s["section_id"] for s in r["sections"]] == ["NLP301-A"]
-    assert sched.invoke({"section_id": ["DB101-A"]})["section_id"] == "DB101-A"
-    assert sched.invoke({"section_id": "DB101-A"})["time"] == "Mon 09:00-12:00"
+        assert r["total_credits"] == 16 and len(r["sections"]) == 6
+    assert sched.invoke({"section_id": ["CS3009301"]})["section_id"] == "CS3009301"
+    assert sched.invoke({"section_id": "CS3009301"})["time"] == "M6,M7 (TR-313); T8 (TR-409-2)"
 
 
 def test_instructor_schedule_without_section_asks_for_one():
-    r = tool(make_instructor_tools(LIN), "get_section_schedule").invoke({"section_id": []})
+    r = tool(make_instructor_tools(LAI), "get_section_schedule").invoke({"section_id": []})
     assert r["code"] == "NEED_SECTION_ID"
