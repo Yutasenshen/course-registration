@@ -20,7 +20,7 @@ from psycopg.rows import dict_row
 from gmail_sender import GmailAuthError, send_email
 
 mcp = FastMCP("Registration Mail")
-DAYS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+DAYS = {"M": "Mon", "T": "Tue", "W": "Wed", "R": "Thu", "F": "Fri", "S": "Sat", "U": "Sun"}
 
 
 def load_event(event_id: int) -> dict | None:
@@ -28,21 +28,24 @@ def load_event(event_id: int) -> dict | None:
         ev = conn.execute(
             """SELECT o.event_id, o.event_type, o.created_at, o.section_id,
                       st.student_id, st.name, st.email,
-                      c.course_id, c.title, c.credits, s.term, i.name AS instructor
+                      c.course_id, c.title, c.credits, s.term,
+                      COALESCE((SELECT string_agg(i.name, ', ' ORDER BY i.name)
+                                  FROM section_instructors si JOIN instructors i USING (instructor_id)
+                                 WHERE si.section_id = s.section_id), 'TBA') AS instructor
                FROM email_outbox o
                JOIN students st   ON st.student_id = o.student_id
                JOIN sections s    ON s.section_id = o.section_id
                JOIN courses c     ON c.course_id = s.course_id
-               JOIN instructors i ON i.instructor_id = s.instructor_id
                WHERE o.event_id = %s""",
             (event_id,),
         ).fetchone()
         if ev is None:
             return None
         ev["meetings"] = conn.execute(
-            """SELECT day_of_week, to_char(start_time, 'HH24:MI') AS start,
-                      to_char(end_time, 'HH24:MI') AS "end", room
-               FROM schedules WHERE section_id = %s ORDER BY day_of_week, start_time""",
+            """SELECT sl.day, sl.period, to_char(p.start_time, 'HH24:MI') AS start,
+                      to_char(p.end_time, 'HH24:MI') AS "end", sl.room
+               FROM section_slots sl JOIN periods p ON p.period = sl.period
+               WHERE sl.section_id = %s ORDER BY strpos('MTWRFSU', sl.day), p.sort_order""",
             (ev["section_id"],),
         ).fetchall()
         ev["total_credits"] = conn.execute(
@@ -60,7 +63,7 @@ def render(ev: dict) -> tuple[str, str]:
     action = "confirmed" if enrolled else "dropped"
     subject = f"[Course Registration] {ev['section_id']} {ev['title']} {action}"
     times = "\n".join(
-        f"  {DAYS[m['day_of_week']]} {m['start']}-{m['end']}" + (f"  ({m['room']})" if m["room"] else "")
+        f"  {m['day']}{m['period']}  {DAYS[m['day']]} {m['start']}-{m['end']}" + (f"  ({m['room']})" if m["room"] else "")
         for m in ev["meetings"]
     ) or "  (no meetings scheduled)"
     when = ev["created_at"].strftime("%Y-%m-%d %H:%M") if isinstance(ev["created_at"], datetime) else ev["created_at"]
@@ -68,7 +71,7 @@ def render(ev: dict) -> tuple[str, str]:
 
 Your course registration has been {action}.
 
-  Section:     {ev['section_id']}
+  Course code: {ev['section_id']}
   Course:      {ev['course_id']} {ev['title']} ({ev['credits']} credits)
   Instructor:  {ev['instructor']}
   Term:        {ev['term']}

@@ -22,11 +22,19 @@ function el(tag, props, ...children) {
   return node;
 }
 
+/** One class period in NTUST notation: weekday letter (M T W R F S U) + period, e.g. W6 = Wed 13:20–14:10. */
 function formatMeeting(m) {
-  return `${DAY_NAMES[m.day]} ${m.start}–${m.end}${m.room ? ' · ' + m.room : ''}`;
+  return `${m.code} (${DAY_NAMES[m.day]} ${m.start}–${m.end})${m.room ? ' · ' + m.room : ''}`;
 }
+/** [W6 TR-512, W7 TR-512, R3 IB-501] -> 'W6,W7 · TR-512; R3 · IB-501' */
 function formatMeetings(meetings) {
-  return (meetings || []).map(formatMeeting).join(', ');
+  const groups = [];
+  for (const m of meetings || []) {
+    const last = groups[groups.length - 1];
+    if (last && last.room === m.room) last.codes.push(m.code);
+    else groups.push({ codes: [m.code], room: m.room });
+  }
+  return groups.map(g => g.codes.join(',') + (g.room ? ' · ' + g.room : '')).join('; ');
 }
 
 /** A stable pastel colour per course, used by the timetable. */

@@ -1,7 +1,8 @@
 // student.js — search, add, drop, weekly timetable and credit meter.
 
-const DAY_START = 8;   // timetable starts at 08:00
-const DAY_END = 18;    // and ends at 18:00
+const DAY_START = 8;   // timetable starts at 08:00 (period 1 is 08:10)
+const DAY_END = 18;    // and ends at 18:00, or later when a class meets in the evening (periods A-D)
+const MAX_RESULTS = 30;  // rows shown in the search table
 let enrolledIds = new Set();
 let lastQuery = '';
 
@@ -19,31 +20,52 @@ function renderCredits(total) {
 }
 
 /* ---------- weekly timetable ---------- */
+/** Consecutive periods of one section on one day in the same room -> one block (W6,W7,W8 -> W6-8). */
+function blocksOf(meetings) {
+  const blocks = [];
+  for (const m of meetings) {
+    const last = blocks[blocks.length - 1];
+    if (last && last.day === m.day && last.room === m.room && toMinutes(m.start) - toMinutes(last.end) <= 20) {
+      last.end = m.end;
+      last.codes.push(m.code);
+    } else {
+      blocks.push({ ...m, codes: [m.code] });
+    }
+  }
+  return blocks;
+}
+
 function renderTimetable(sections) {
   const box = document.getElementById('timetable');
   box.replaceChildren();
   const hourH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--hour-h'));
-  const hours = DAY_END - DAY_START;
+  const all = sections.flatMap(s => s.meetings);
+  const lastEnd = Math.max(DAY_END * 60, ...all.map(m => toMinutes(m.end)));
+  const dayEnd = Math.ceil(lastEnd / 60);
+  const days = all.some(m => m.day === 6) ? 6 : 5;
+  const hours = dayEnd - DAY_START;
+  box.style.gridTemplateColumns = `52px repeat(${days}, minmax(0, 1fr))`;
 
   box.append(el('div', { class: 'tt-head' }));
-  for (let d = 1; d <= 5; d++) box.append(el('div', { class: 'tt-head' }, DAY_NAMES[d]));
+  for (let d = 1; d <= days; d++) box.append(el('div', { class: 'tt-head' }, `${DAY_NAMES[d]} (${'MTWRFSU'[d - 1]})`));
 
   const times = el('div', { class: 'tt-times' });
-  for (let h = DAY_START; h < DAY_END; h++) times.append(el('div', { class: 'tt-time' }, `${String(h).padStart(2, '0')}:00`));
+  for (let h = DAY_START; h < dayEnd; h++) times.append(el('div', { class: 'tt-time' }, `${String(h).padStart(2, '0')}:00`));
   box.append(times);
 
-  for (let d = 1; d <= 5; d++) {
+  for (let d = 1; d <= days; d++) {
     const col = el('div', { class: 'tt-day', style: { height: hours * hourH + 'px' } });
     for (const s of sections) {
-      for (const m of s.meetings.filter(x => x.day === d)) {
-        const top = (toMinutes(m.start) - DAY_START * 60) / 60 * hourH;
-        const height = (toMinutes(m.end) - toMinutes(m.start)) / 60 * hourH;
+      for (const b of blocksOf(s.meetings.filter(x => x.day === d))) {
+        const top = (toMinutes(b.start) - DAY_START * 60) / 60 * hourH;
+        const height = (toMinutes(b.end) - toMinutes(b.start)) / 60 * hourH;
         const c = courseColor(s.course_id);
+        const label = b.codes.length > 1 ? `${b.codes[0]}-${b.codes[b.codes.length - 1].slice(1)}` : b.codes[0];
         col.append(el('div', {
           class: 'tt-block',
-          title: `${s.section_id} ${s.title}\n${formatMeeting(m)}`,
+          title: `${s.section_id} ${s.title}\n${b.codes.join(',')} (${b.start}–${b.end})${b.room ? ' · ' + b.room : ''}`,
           style: { top: top + 'px', height: height - 2 + 'px', background: c.bg, borderLeftColor: c.border, color: c.text },
-        }, el('b', {}, s.section_id), `${m.start}–${m.end}`, m.room ? ` · ${m.room}` : ''));
+        }, el('b', {}, s.title), `${s.section_id} · ${label}`, b.room ? ` · ${b.room}` : ''));
       }
     }
     box.append(col);
@@ -76,18 +98,59 @@ async function loadEnrollments() {
 }
 
 /* ---------- course search ---------- */
+/* ---------- department / general education area menus ---------- */
+let areaNames = {};
+
+async function loadFilters() {
+  const f = await api('GET', '/api/course-filters');
+  const dept = document.getElementById('dept-select');
+  for (const d of f.departments) dept.append(el('option', { value: d.code }, `${d.name} (${d.code})`));
+  dept.append(el('option', { value: f.general.code }, `${f.general.name} (${f.general.sections})`));
+  const area = document.getElementById('area-select');
+  for (const a of f.areas) {
+    areaNames[a.area] = a.name;
+    area.append(el('option', { value: a.area }, `${a.area} - ${a.name} (${a.sections})`));
+  }
+  dept.addEventListener('change', () => {
+    const general = dept.value === f.general.code;
+    area.classList.toggle('hidden', !general);
+    if (!general) area.value = '';
+    searchCourses(document.getElementById('search-input').value.trim());
+  });
+  area.addEventListener('change', () => searchCourses(document.getElementById('search-input').value.trim()));
+}
+
+function searchUrl(q) {
+  const params = new URLSearchParams({ q });
+  const dept = document.getElementById('dept-select').value;
+  const area = document.getElementById('area-select').value;
+  if (dept) params.set('dept', dept);
+  if (area) params.set('area', area);
+  return '/api/courses?' + params.toString();
+}
+
+function courseCell(s) {
+  if (!s.ge_area) return el('td', {}, s.title);
+  return el('td', {}, s.title, el('span', { class: 'ge-tag', title: areaNames[s.ge_area] || '' }, `GE ${s.ge_area}`));
+}
+
 async function searchCourses(q) {
   lastQuery = q;
-  const results = await api('GET', '/api/courses?q=' + encodeURIComponent(q));
+  const results = await api('GET', searchUrl(q));
   const tbody = document.getElementById('results-body');
   tbody.replaceChildren();
   document.getElementById('results-empty').classList.toggle('hidden', results.length > 0);
-  for (const s of results) {
+  // The real catalog has ~370 sections: show the first ones, the search box narrows the list.
+  const more = document.getElementById('results-more');
+  more.textContent = results.length > MAX_RESULTS
+    ? `Showing ${MAX_RESULTS} of ${results.length} sections. Type a course name, code or instructor to narrow the list.` : '';
+  more.classList.toggle('hidden', results.length <= MAX_RESULTS);
+  for (const s of results.slice(0, MAX_RESULTS)) {
     const isMine = enrolledIds.has(s.section_id);
     const isFull = s.enrolled >= s.capacity;
     tbody.append(el('tr', {},
       el('td', { class: 'code' }, s.section_id),
-      el('td', {}, s.title),
+      courseCell(s),
       el('td', { class: 'num' }, s.credits),
       el('td', {}, formatMeetings(s.meetings)),
       el('td', {}, s.instructor),
@@ -142,10 +205,11 @@ async function dropCourse(s) {
 
   initChat({
     greeting: `Hi ${me.name}! I can add or drop courses for you. Please write in English.`,
-    examples: ['Add Database Systems', 'Drop AI201-A', 'Find courses about data', 'Show my schedule'],
+    examples: ['Add Operating Systems', 'What can I still take?', 'Auto select courses to 18 credits', 'Show my schedule'],
     onReply: refreshAll,
   });
 
+  await loadFilters();
   await loadEnrollments();
   await searchCourses('');
 })().catch(err => toast(errorMessage(err), 'error'));

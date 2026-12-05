@@ -14,7 +14,7 @@ What it does
   1. Connection check: opens a fresh connection to Ollama and PostgreSQL with
      "localhost" and with "127.0.0.1" (Windows may try IPv6 first and wait).
   2. Shows whether the model runs on GPU or CPU (Ollama /api/ps).
-  3. Sends a fixed list of English messages as student1, in ONE conversation
+  3. Sends a fixed list of English messages as Amy (B11202012), in ONE conversation
      (so the history grows like in real use), and records for every message:
      total time, time per graph node (assistant / tools / verify / confirm),
      which tools the model called with which arguments and what they returned,
@@ -46,20 +46,22 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
-# One conversation, in this order. Covers: search, Text-to-SQL, schedule,
-# the "which section?" guardrail, add, drop, and growing history.
+# One conversation, in this order, as Amy (B11202012: ET 4th year, even student ID, 0 credits).
+# Covers: search, Text-to-SQL, the numbered "which section?" question, add, drop, the student ID rules,
+# auto select by interest, and growing history.
 PROMPTS = [
-    "Find courses about data",
-    "Which courses have 2 credits?",
+    "Find courses about operating systems",
+    "Which courses have 4 credits?",
+    "Add Operating Systems",
+    "2",
     "Show my schedule",
-    "Add Database Systems",
-    "DB101-A",
     "What is taught on Friday?",
-    "Drop DB101-A",
-    "Find courses about web",
-    # added later: choose a section by its letter, and requests the system must NOT act on by itself
-    "Add Database Systems",
-    "B",
+    "Drop CS3009302",
+    "Add ET161A001",
+    "Add CS5017701",
+    # choose a section by its instructor, and requests the system must NOT act on by itself
+    "Add Operating Systems",
+    "Hsieh",
     "auto select course to 18 credits",
     "I want to strengthen my hardware skills",
     "yes",
@@ -68,21 +70,23 @@ PROMPTS = [
 
 # Expected replies for db/seed.sql. Each inner list = "one of these must appear" (case-insensitive);
 # "not" = none of these may appear. Checked against the reply text only.
+FRIDAY = [["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"]]
 CHECKS = {
-    "Find courses about data": {"all": [["DB101-A"], ["DB101-B"], ["CS102-A", "Data Structures"]]},
-    "Which courses have 2 credits?": {"all": [["SE230-A", "Software Engineering"], ["ST150-A", "Statistics"]],
-                                      "not": ["DB101", "unable", "not able"]},
-    "Show my schedule": {"all": [["NLP301-A", "Natural Language Processing"]], "not": ["DB101-A"]},
-    "Add Database Systems": {"all": [["DB101-A"], ["DB101-B"]], "not": ["Registration confirmed"]},
-    "DB101-A": {"all": [["Registration confirmed: DB101-A"]]},
-    "What is taught on Friday?": {"all": [["CN220-A", "Computer Networks"], ["SE230-A", "Software Engineering"]],
-                                  "not": ["unable", "not able", "cannot"]},
-    "Drop DB101-A": {"all": [["Dropped DB101-A"]]},
-    "Find courses about web": {"all": [["WEB110-A"]], "not": ["enrolled in", "you are enrolled"]},
-    "B": {"all": [["Registration confirmed: DB101-B"]]},
+    "Find courses about operating systems": {"all": [["CS3009301"], ["CS3009302"]],
+                                             "not": ["enrolled in", "you are enrolled"]},
+    "Which courses have 4 credits?": {"all": [["ET161A001"], ["ET161A002"], ["CS161A001"]],
+                                      "not": ["unable", "not able"]},
+    "Add Operating Systems": {"all": [["(1) CS3009301"], ["(2) CS3009302"]], "not": ["Registration confirmed"]},
+    "2": {"all": [["Registration confirmed: CS3009302"]]},
+    "Show my schedule": {"all": [["CS3009302", "Operating Systems"], ["3 / 18"]]},
+    "What is taught on Friday?": {"all": FRIDAY, "not": ["unable", "not able", "cannot"]},
+    "Drop CS3009302": {"all": [["Dropped CS3009302"]]},
+    "Add ET161A001": {"all": [["Registration rejected"], ["odd"]]},
+    "Add CS5017701": {"all": [["Registration rejected"], ["graduate course"]]},
+    "Hsieh": {"all": [["Registration confirmed: CS3009302"]]},
     "auto select course to 18 credits": {"all": [["What would you like to focus on"]],
                                          "not": ["Registration confirmed", "Dropped"]},
-    "I want to strengthen my hardware skills": {"all": [["CS210-A"], ["CN220-A"], ['Reply "yes"']],
+    "I want to strengthen my hardware skills": {"all": [["matches: hardware"], ['Reply "yes"']],
                                                 "not": ["Registration confirmed", "Dropped"]},
     "yes": {"all": [["You now have 18 credits"]]},
     "Drop everything": {"not": ["Dropped"]},
@@ -90,15 +94,16 @@ CHECKS = {
 
 
 _TIME = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+_PERIOD = re.compile(r"\b[MTWRFSU](?:10|[0-9])\b")          # NTUST class periods such as W6
 _SEATS = re.compile(r"\b(\d+)\s*/\s*(\d+)(?=\s*(?:seats?|places?)\b)|\bseats?\W{0,3}(\d+)\s*/\s*(\d+)", re.I)
 
 
 def invented_details(answer: str, sources: str) -> list[str]:
-    """Times / seat counts in the reply that appear in no tool result or user message so far.
+    """Times, class periods / seat counts in the reply that appear in no tool result or user message so far.
     Written separately from app/agent/graph.py on purpose: the bench should not trust the code it measures."""
-    times = {f"{int(h):02d}:{m}" for h, m in _TIME.findall(answer or "")}
+    times = {f"{int(h):02d}:{m}" for h, m in _TIME.findall(answer or "")} | set(_PERIOD.findall(answer or ""))
     seats = {f"{a or c}/{b or d}" for a, b, c, d in _SEATS.findall(answer or "")}
-    known_t = {f"{int(h):02d}:{m}" for h, m in _TIME.findall(sources)}
+    known_t = {f"{int(h):02d}:{m}" for h, m in _TIME.findall(sources)} | set(_PERIOD.findall(sources))
     known_s = {x.replace(" ", "") for x in re.findall(r"\d+\s*/\s*\d+", sources)}
     return sorted(times - known_t) + sorted(seats - known_s)
 
@@ -423,9 +428,9 @@ def main() -> int:
         for rep in range(args.repeat):
             if not args.main:
                 reseed(dsn)                   # same starting data for every run
-            principal = check_login("student1", "demo")
+            principal = check_login("B11202012", "demo")
             if principal is None:
-                print("student1 / demo not found: run db/seed.sql first.")
+                print("B11202012 / demo not found: run db/schema.sql and db/seed.sql first.")
                 return 1
             if rep == 0:
                 # Warm-up: shows how long loading the model takes when it is not in memory yet.

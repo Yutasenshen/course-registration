@@ -29,7 +29,7 @@ def check_login(username: str, password: str) -> Principal | None:
             FROM users u
             LEFT JOIN students s    ON s.student_id = u.student_id
             LEFT JOIN instructors i ON i.instructor_id = u.instructor_id
-            WHERE u.username = %s
+            WHERE upper(u.username) = upper(%s)          -- B11202012 or b11202012
             """,
             (username,),
         ).fetchone()

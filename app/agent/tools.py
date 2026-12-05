@@ -16,34 +16,48 @@ from app.agent.interests import ANY, normalize
 from app.agent.text_to_sql import CATALOG_COLUMNS, EXAMPLE_SQL, run_catalog_query
 from app.auth import Principal
 
-DAYS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+SEARCH_LIMIT = 10
 
 
 def _brief(section: dict) -> dict:
-    """Compact form that a 3B model reads easily."""
-    return {
+    """Compact form that a 3B model reads easily. time is in NTUST notation: weekday letter
+    (M T W R F S U) + period, e.g. 'W6,W7,W8 (TR-512)' = Wednesday periods 6-8 in room TR-512."""
+    brief = {
         "section_id": section["section_id"],
         "title": section["title"],
         "credits": section["credits"],
         "instructor": section["instructor"],
-        "time": ", ".join(f"{DAYS[m['day']]} {m['start']}-{m['end']}" for m in section["meetings"]),
+        "time": section["time"],
         "seats": f"{section['enrolled']}/{section['capacity']}",
     }
+    if section.get("ge_area"):
+        brief["ge_area"] = section["ge_area"]          # general education area A-F
+    return brief
 
 
 # ---------------------------------------------------------------- shared tools
 @tool
-def search_courses(keyword: str) -> list[dict] | dict:
-    """Search this term's course sections by course name, course ID or instructor.
-    Example keyword: 'database', 'DB101', 'Lin'. Returns section_id, title, credits, time."""
-    rows = svc.search_sections(keyword)
+def search_courses(keyword: str = "", department: str | None = None,
+                   state: Annotated[dict, InjectedState] = None) -> dict:
+    """Search this term's course sections by course name, course code or instructor.
+    Example keyword: 'operating systems', 'CS3009', 'Yao'. department (optional): ET, CS, ME, MI, DT,
+    or GEN for general education courses. Returns section_id, title, credits, time."""
+    # The user's own words decide the filters ("general education courses about music", "area C",
+    # "Show CS courses"); a 3B model often drops them or puts them into the keyword.
+    texts = guards.recent_user_texts((state or {}).get("messages", []), 1)
+    filters = guards.search_filters(texts[0]) if texts else {}
+    dept = (department or "").strip().upper()
+    if not filters and (dept in {"ET", "CS", "ME", "MI", "DT", svc.GENERAL}):
+        filters = {"dept": dept}
+    keyword = guards.strip_filter_words(keyword or "", filters)
+    rows = svc.search_sections(keyword, filters.get("dept"), filters.get("area"))
     if not rows:
-        return {"ok": False, "code": "NO_MATCH", "message": f"No course matches '{keyword}'."}
-    return [_brief(r) for r in rows[:10]]
+        return {"ok": False, "code": "NO_MATCH", "message": f"No course matches '{keyword}'.", **filters}
+    return {"sections": [_brief(r) for r in rows[:SEARCH_LIMIT]], "total": len(rows), **filters}
 
 
 def _one_id(section_id) -> str:
-    """The model sometimes sends [] or ["DB101-A"] instead of "DB101-A"."""
+    """The model sometimes sends [] or ["CS3009301"] instead of "CS3009301"."""
     if isinstance(section_id, (list, tuple)):
         section_id = section_id[0] if section_id else ""
     return str(section_id or "").strip()
@@ -58,18 +72,18 @@ def _schedule_of(section_id: str) -> dict:
 
 @tool
 def get_section_schedule(section_id: str | list[str] | None = None) -> dict:
-    """Return the meeting times, credits and instructor of one section, e.g. 'DB101-A'."""
+    """Return the class periods, credits and instructor of one section, e.g. 'CS3009301'."""
     sec = _one_id(section_id)
     if not sec:
         return {"ok": False, "code": "NEED_SECTION_ID",
-                "message": "Give one section ID such as DB101-A, or call list_my_sections for your own sections."}
+                "message": "Give one course code such as CS3009301, or call list_my_sections for your own sections."}
     return _schedule_of(sec)
 
 
 @tool(description=(
     "Run ONE read-only PostgreSQL SELECT on the view course_catalog("
-    + CATALOG_COLUMNS + "). One row per class meeting. Use it for catalog questions such as "
-    "'Which courses have 3 credits?' or 'What is taught on Friday?'. No other tables exist for you. "
+    + CATALOG_COLUMNS + "). One row per class period. Use it for catalog questions such as "
+    "'Which courses have 2 credits?' or 'What is taught on Friday?'. No other tables exist for you. "
     "The sql argument must be SQL, never the user's question. Example for 'What is taught on Friday?': "
     + EXAMPLE_SQL + ". Always include section_id and title in the SELECT list."
 ))
@@ -88,23 +102,24 @@ def make_student_tools(principal: Principal) -> list:
 
     @tool("get_section_schedule")
     def student_section_schedule(section_id: str | list[str] | None = None) -> dict:
-        """Return the meeting times, credits and instructor of one section, e.g. 'DB101-A'."""
+        """Return the class periods, credits and instructor of one section, e.g. 'CS3009301'."""
         sec = _one_id(section_id)
-        if not sec:
-            # Seen with Llama 3.2 3B: "Show my schedule" -> get_section_schedule(section_id=[]).
+        if not guards.SECTION_RE.fullmatch(sec.upper()):
+            # Seen with Llama 3.2 3B: "Show my schedule" -> get_section_schedule(section_id=[]) and
+            # get_section_schedule(section_id="list_my_enrollments"): no course code -> the student's own schedule.
             return list_my_enrollments.invoke({})
         return _schedule_of(sec)
 
     @tool
     def suggest_courses() -> dict:
-        """List sections the current student can still add: no time conflict, not full, not a course
-        they already take, and within the 18-credit limit. Read-only: it adds nothing.
-        Use it for requests like 'pick courses for me' or 'what else can I take?'."""
+        """List sections the current student can still add: allowed for them, no time conflict, not full,
+        not a course they already take, and within the 18-credit limit. Read-only: it adds nothing.
+        Use it for requests like 'what else can I take?'."""
         r = svc.suggest_sections(principal)
         if not r.get("ok"):
             return r
         return {**{k: r[k] for k in ("current_credits", "max_credits", "remaining_credits")},
-                "sections": [_brief(s) for s in r["sections"]]}
+                "sections": [_brief(s) for s in r["sections"][:SEARCH_LIMIT]], "total": len(r["sections"])}
 
     @tool
     def plan_courses(interests: list[str] | None = None) -> dict:
@@ -129,13 +144,13 @@ def make_student_tools(principal: Principal) -> list:
 
     @tool
     def add_course(section_id: str, state: Annotated[dict, InjectedState]) -> dict:
-        """Register the current student in ONE section the user asked for, e.g. 'DB101-A'.
+        """Register the current student in ONE section the user asked for, e.g. 'CS3009301'.
         If you only know the course name, call search_courses first.
         Registration succeeded only if the result has "ok": true."""
         # `state` is filled in by LangGraph (the conversation); the model never sees or sets it.
         messages = state.get("messages", [])
-        section_id = guards.choice_from_letter(section_id, messages) or section_id   # "B" -> "DB101-B"
-        blocked = guards.check_add(section_id, messages, _brief)
+        section_id = guards.choice_from_reply(section_id, messages) or section_id   # "2" -> "CS3009302"
+        blocked = guards.check_add(section_id, messages, _brief, lambda sec: svc.can_take(principal, sec))
         if blocked:
             return {**blocked, "section_id": section_id.strip().upper()}
         r = svc.add_enrollment(principal, section_id)
@@ -143,7 +158,7 @@ def make_student_tools(principal: Principal) -> list:
 
     @tool
     def drop_course(section_id: str, state: Annotated[dict, InjectedState]) -> dict:
-        """Drop the current student's enrollment in ONE section the user asked to drop, e.g. 'AI201-A'.
+        """Drop the current student's enrollment in ONE section the user asked to drop, e.g. 'CS3009301'.
         The drop succeeded only if the result has "ok": true."""
         blocked = guards.check_drop(section_id, state.get("messages", []))
         if blocked:
@@ -173,7 +188,8 @@ def make_instructor_tools(principal: Principal) -> list:
     @tool
     def set_grade(section_id: str, student_id: str, grade: str, state: Annotated[dict, InjectedState]) -> dict:
         """Assign or update one student's grade in one of the instructor's own sections, exactly as the
-        instructor said. grade must be one of A+, A, A-, B+, B, B-, C+, C, C-, D, F. student_id looks like 'S003'."""
+        instructor said. grade must be one of A+, A, A-, B+, B, B-, C+, C, C-, D, F.
+        student_id looks like 'B11315027'."""
         blocked = guards.check_grade(section_id, student_id, grade, state.get("messages", []))
         if blocked:
             return blocked

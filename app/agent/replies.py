@@ -15,12 +15,13 @@ WRITE_TOOLS = {"add_course", "drop_course", "set_grade"}
 READ_TOOLS = {"search_courses", "get_section_schedule", "query_catalog",
               "list_my_enrollments", "list_my_sections", "list_roster", "suggest_courses",
               "plan_courses"}
-_DAYS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
 def _brief_line(s: dict) -> str:
     """One line for a section in the tools' compact form (tools._brief)."""
     extra = [f"{s['credits']} credits"] if s.get("credits") is not None else []
+    if s.get("ge_area"):
+        extra.append(f"general education area {s['ge_area']}")
     if s.get("seats"):
         extra.append(f"seats {s['seats']}")
     if s.get("instructor"):
@@ -29,8 +30,20 @@ def _brief_line(s: dict) -> str:
     return f"• {s['section_id']} {s.get('title', '')}{time}" + (f" ({', '.join(extra)})" if extra else "")
 
 
+PERIOD_ORDER = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "A", "B", "C", "D"]
+
+
+def _slot_order(r: dict) -> tuple:
+    """Rows come in any order (the model's SQL may have no ORDER BY): sort by weekday, then period."""
+    slot = r.get("slot") or f"{r.get('day') or ''}{r.get('period') or ''}"
+    day, period = slot[:1], slot[1:]
+    return ("MTWRFSU".find(day) if day else 9,
+            PERIOD_ORDER.index(period) if period in PERIOD_ORDER else 99)
+
+
 def _catalog_lines(rows: list[dict]) -> list[str]:
-    """query_catalog rows (one row per class meeting) -> one line per section, only returned columns."""
+    """query_catalog rows (one row per class period) -> one line per section, only returned columns.
+    Periods are shown in NTUST notation: W6,W7 (TR-512)."""
     order, by_id = [], {}
     for r in rows:
         key = r.get("section_id") or json.dumps(r, sort_keys=True)
@@ -45,13 +58,18 @@ def _catalog_lines(rows: list[dict]) -> list[str]:
         if "section_id" not in first:                      # e.g. SELECT DISTINCT title, credits
             lines.append("• " + ", ".join(f"{k}: {v}" for k, v in first.items()))
             continue
-        meetings = []
-        for r in group:
-            day = _DAYS[r["day_of_week"]] if isinstance(r.get("day_of_week"), int) and 1 <= r["day_of_week"] <= 7 else ""
-            t = f"{r['start_time']}-{r['end_time']}" if r.get("start_time") and r.get("end_time") else ""
-            m = " ".join(x for x in (day, t, f"({r['room']})" if r.get("room") else "") if x)
-            if m and m not in meetings:
-                meetings.append(m)
+        meetings = []                                     # [[codes], room]
+        for r in sorted(group, key=_slot_order):
+            code = r.get("slot") or (f"{r['day']}{r['period']}" if r.get("day") and r.get("period") else r.get("day"))
+            if not code:
+                continue
+            room = r.get("room")
+            if meetings and meetings[-1][1] == room:
+                if code not in meetings[-1][0]:
+                    meetings[-1][0].append(code)
+            else:
+                meetings.append([[code], room])
+        meetings = [",".join(codes) + (f" ({room})" if room else "") for codes, room in meetings]
         extra = []
         if first.get("credits") is not None:
             extra.append(f"{first['credits']} credits")
@@ -59,7 +77,7 @@ def _catalog_lines(rows: list[dict]) -> list[str]:
             extra.append(first["instructor"])
         line = f"• {first['section_id']} {first.get('title', '')}".rstrip()
         if meetings:
-            line += ": " + ", ".join(meetings)
+            line += ": " + "; ".join(meetings)
         lines.append(line + (f" ({', '.join(extra)})" if extra else ""))
     return lines
 
@@ -99,10 +117,20 @@ def describe_read(tool_name: str, r) -> str | None:
     """Fixed answer from a read tool's result, or None if the result is an error / unusable."""
     if isinstance(r, dict) and r.get("ok") is False:
         return None
-    if tool_name in ("search_courses", "list_my_sections") and isinstance(r, list):
+    if tool_name == "list_my_sections" and isinstance(r, list):
         if not r:
-            return "I found no matching course sections."
+            return "You teach no sections this term."
         return "Here is what I found:\n" + "\n".join(_brief_line(s) for s in r)
+    if tool_name == "search_courses" and isinstance(r, dict) and isinstance(r.get("sections"), list):
+        if not r["sections"]:
+            return "I found no matching course sections."
+        more = r.get("total", 0) - len(r["sections"])
+        scope = ("general education" if r.get("dept") == "GEN" else f"{r['dept']} department") if r.get("dept") else ""
+        if r.get("area"):
+            scope += f", area {r['area']}"
+        head = f"Here is what I found ({scope}):\n" if scope else "Here is what I found:\n"
+        return (head + "\n".join(_brief_line(s) for s in r["sections"])
+                + (f"\n... and {more} more. Add a word to narrow the search." if more > 0 else ""))
     if tool_name == "get_section_schedule" and isinstance(r, dict) and r.get("section_id"):
         return "Here is what I found:\n" + _brief_line(r)
     if tool_name == "query_catalog" and isinstance(r, dict) and isinstance(r.get("rows"), list):
@@ -126,8 +154,11 @@ def describe_read(tool_name: str, r) -> str | None:
         if not r["sections"]:
             return (have + ". No other section fits: the rest overlap your schedule, are full, "
                     "or have too many credits.")
+        more = r.get("total", 0) - len(r["sections"])
         return (have + f", so {r.get('remaining_credits')} credits are left. "
-                "These sections fit your current schedule:\n" + "\n".join(_brief_line(s) for s in r["sections"])
+                "These sections fit your current schedule (best matches for your department and year first):\n"
+                + "\n".join(_brief_line(s) for s in r["sections"])
+                + (f"\n... and {more} more." if more > 0 else "")
                 + "\nEach one fits on its own; two of them may still overlap each other. "
                   "I will not add any of them unless you ask.")
     if tool_name == "list_roster" and isinstance(r, dict) and "students" in r:
@@ -139,17 +170,37 @@ def describe_read(tool_name: str, r) -> str | None:
     return None
 
 
+YEAR_NAMES = {1: "first", 2: "second", 3: "third", 4: "fourth"}
+
+
 def _reason(r: dict) -> str:
     code = r.get("code")
     if code == "CREDIT_LIMIT":
         return (f"{r['current_credits']} + {r['section_credits']} credits would exceed the 18-credit limit.")
     if code == "SCHEDULE_CONFLICT":
-        return f"it overlaps with {r['conflict_with']} ({r['conflict_title']})."
+        slot = f" (both meet in {r['conflict_slot']})" if r.get("conflict_slot") else ""
+        return f"it overlaps with {r['conflict_with']} {r['conflict_title']}{slot}."
+    if code == "GRADUATE_ONLY":
+        oy = r.get("open_year")
+        if not oy:
+            return "this is a graduate course and it is not open to undergraduate students."
+        who = f"{YEAR_NAMES.get(oy, oy)}-year and older undergraduates"
+        if r.get("open_own_dept"):
+            who += f" of the {r.get('department')} department"
+        return f"this is a graduate course; during add/drop it is open only to {who}."
+    if code == "UNDERGRADUATE_ONLY":
+        return "master students can only take graduate courses, and this is an undergraduate course."
+    if code == "DEPARTMENT_RESTRICTED":
+        if r.get("only_depts"):
+            return f"only students of {', '.join(r['only_depts'])} may take this section."
+        return f"students of {', '.join(r.get('excluded_depts') or [])} may not take this section."
+    if code == "ID_PARITY":
+        return f"this section is only for students whose student ID ends in an {r.get('id_parity')} number."
     return {
         "ALREADY_ENROLLED": "you are already enrolled in this section.",
         "SAME_COURSE": f"you already take another section of this course ({r.get('existing_section')}).",
         "SECTION_FULL": "this section is full.",
-        "SECTION_NOT_FOUND": "that section does not exist. Try \"Find courses about ...\" first.",
+        "SECTION_NOT_FOUND": "that course code does not exist. Try \"Find courses about ...\" first.",
         "NOT_ENROLLED": "that enrollment does not exist.",
         "GRADED": "the course already has a grade and cannot be dropped.",
         "FORBIDDEN": "you do not have permission to do this.",
@@ -159,19 +210,21 @@ def _reason(r: dict) -> str:
 
 def describe(tool_name: str, r: dict) -> str:
     if r.get("code") == "NEED_USER_CHOICE":
-        lines = [f"• {o['section_id']} {o['title']}: {o['time']} (seats {o['seats']})" for o in r["options"]]
-        letters = [o["section_id"].rsplit("-", 1)[-1] for o in r["options"] if "-" in o["section_id"]]
-        how = (f"just the letter ({' or '.join(letters)}) or the section ID, e.g. {r['options'][0]['section_id']}."
-               if letters else f"the section ID, e.g. {r['options'][0]['section_id']}.")
-        return ("This course has several sections:\n" + "\n".join(lines)
-                + "\nWhich one would you like? Type " + how)
+        opts = r["options"]
+        lines = [f"({i}) {o['section_id']} {o['title']} - {o.get('instructor') or 'TBA'} - {o['time']} "
+                 f"(seats {o['seats']})" for i, o in enumerate(opts, 1)]
+        numbers = " or ".join(str(i) for i in range(1, len(opts) + 1))
+        head = "This course has several sections you can take:" if len(opts) > 1 else \
+               "This is the section of this course you can take:"
+        return (head + "\n" + "\n".join(lines) + f"\nWhich one would you like? Type just the number ({numbers}), "
+                "the instructor's name, or the course code, e.g. " + opts[0]["section_id"] + ".")
     if r.get("code") == "NOT_REQUESTED":
         return {
-            "add": "I did not add anything. Tell me which course you want, for example: Add WEB110-A. "
+            "add": "I did not add anything. Tell me which course you want, for example: Add CS3009301. "
                    "To see what still fits your schedule, ask: What can I still take?",
-            "drop": "I did not drop anything. To drop a course, type its section ID, for example: Drop DB101-A.",
-        }.get(r.get("action"), "I did not change any grade. Tell me the section, the student ID and the "
-                               "grade, for example: Set S003 in DB101-A to B+.")
+            "drop": "I did not drop anything. To drop a course, type its course code, for example: Drop CS3009301.",
+        }.get(r.get("action"), "I did not change any grade. Tell me the course code, the student ID and the "
+                               "grade, for example: Set B11315027 in CS3009301 to B+.")
     if tool_name == "add_course":
         if r.get("ok"):
             return (f"Registration confirmed: {r['section_id']} {r.get('title', '')}. "
@@ -223,7 +276,7 @@ def reply_for(tool_messages: list) -> str:
     return "\n".join(parts)
 
 
-_SECTION_ID = re.compile(r"\b[A-Z]{2,5}\d{3}-[A-Z]\b")
+_SECTION_ID = re.compile(r"\b[A-Z]{2}[0-9G]\d{2}[0-9A-Z][0357]\d{2}\b")
 _CATALOG_TOOLS = {"search_courses", "get_section_schedule", "query_catalog", "suggest_courses"}
 
 
@@ -250,5 +303,5 @@ def read_reply(tool_messages: list, student: bool = True) -> str | None:
     reply = "\n\n".join(parts)
     first = _SECTION_ID.search(reply)
     if student and first and names & _CATALOG_TOOLS:
-        reply += f"\nTo add one, tell me its section ID (for example {first.group(0)})."
+        reply += f"\nTo add one, tell me its course code (for example {first.group(0)})."
     return reply
