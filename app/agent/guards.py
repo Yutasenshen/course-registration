@@ -7,7 +7,8 @@ check the user's own recent words before writing:
   add_course   the user named the section, its course ID or its title
                (several sections: after the "which one?" question also its number, e.g. "2",
                or its instructor's name)
-  drop_course  the user named the section, its course ID or its title
+  drop_course  the user named the section, its course ID or its title, or chose it from the
+               numbered list we showed for "drop the course on Monday" (number, code or "yes")
   set_grade    the user named the student ID and the grade
   (plan)       add_course also runs for every section of a plan the user just answered "yes" to
 
@@ -237,6 +238,149 @@ def is_schedule_request(text: str) -> bool:
     return bool(text) and bool(SCHEDULE_RE.match(text)) and bool(re.search(r"\b(my|i|current)\b", text, re.I))
 
 
+# ---------------------------------------------------------------- instructor: roster / grade without the model
+# Seen with Llama 3.2 3B (instructor bench): set_grade(grade="A+") for "an A", and the tool call printed as
+# text ({"name":"set_grade","parameters{...}}) so nothing ran. A sentence that already holds every value is
+# turned into the tool call here; set_grade / list_roster still run all their checks.
+STUDENT_ID_RE = re.compile(r"\b[BM][0-9]{8}\b", re.IGNORECASE)
+ROSTER_RE = re.compile(r"\b(roster|students|enrolled|registered|taking|who\s+is\s+in|class\s+list)\b", re.IGNORECASE)
+GRADE_WORD_RE = re.compile(r"\b(grade|give|set|change|update|assign|mark|put)\b", re.IGNORECASE)
+
+
+def roster_request(text: str) -> str | None:
+    """'Show the roster of CS3026701', 'Who is enrolled in CS3026701?', 'list students in cs3026701'
+    -> 'CS3026701'. One section code, no student ID, no grade word."""
+    if not text or STUDENT_ID_RE.search(text) or GRADE_WORD_RE.search(text) or not ROSTER_RE.search(text):
+        return None
+    codes = {c.upper() for c in re.findall(r"\b[A-Za-z]{2}[0-9Gg][0-9]{2}[0-9A-Za-z][0357][0-9]{2}\b", text)}
+    return codes.pop() if len(codes) == 1 else None
+
+
+def grade_request(text: str) -> dict | None:
+    """'Give B11315027 an A in CS3026701', "Change B11315027's grade in CS3026701 to B+",
+    'set b11315027 cs3026701 A-' -> {"section_id", "student_id", "grade"}: exactly one of each, else None."""
+    if not text or "?" in text or not GRADE_WORD_RE.search(text):
+        return None
+    students = {m.upper() for m in STUDENT_ID_RE.findall(text)}
+    codes = {c.upper() for c in re.findall(r"\b[A-Za-z]{2}[0-9Gg][0-9]{2}[0-9A-Za-z][0357][0-9]{2}\b", text)}
+    grades = {g.upper() for g in GRADE_RE.findall(text) if g != "a"}           # "a" = article
+    if len(students) == 1 and len(codes) == 1 and len(grades) == 1:
+        return {"section_id": codes.pop(), "student_id": students.pop(), "grade": grades.pop()}
+    return None
+
+
+# ---------------------------------------------------------------- "drop the course on Monday" without the model
+# Seen with Llama 3.2 3B: for "drop the course which on monday" it printed a query_catalog call as text
+# (all Monday courses of the school). A drop request is now matched against the student's OWN schedule:
+# by course code or title -> drop that one; by weekday -> always list that day's courses and ask which one.
+DROP_RE = re.compile(
+    r"^\s*(?:please\s+|can you\s+|could you\s+|i want to\s+|i'd like to\s+|i would like to\s+|help me\s+)?"
+    r"(?:drop|withdraw(?:\s+from)?|remove|quit|unenroll(?:\s+from)?)\s+(?P<target>.+?)\s*(?:please)?[.!?]*\s*$",
+    re.IGNORECASE)
+DAYS = {"monday": "M", "mon": "M", "tuesday": "T", "tue": "T", "tues": "T", "wednesday": "W", "wed": "W",
+        "thursday": "R", "thu": "R", "thur": "R", "thurs": "R", "friday": "F", "fri": "F",
+        "saturday": "S", "sat": "S", "sunday": "U", "sun": "U"}
+DAY_NAMES = {"M": "Monday", "T": "Tuesday", "W": "Wednesday", "R": "Thursday", "F": "Friday",
+             "S": "Saturday", "U": "Sunday"}
+DROP_FILLER = {"the", "my", "a", "an", "course", "courses", "class", "classes", "lecture", "section", "one",
+               "which", "that", "is", "are", "on", "in", "at", "i", "have", "take", "taking", "from", "of",
+               "every", "day", "it", "this", "me", "for", "please", "subject", "s"}
+NO_WORDS = {"no", "nope", "cancel", "keep", "never", "mind", "don't", "dont", "not", "stop", "nothing", "none"}
+CODE_ANY_RE = re.compile(r"\b[A-Za-z]{2}[0-9Gg][0-9]{2}[0-9A-Za-z](?:[0357][0-9]{2})?\b")
+
+
+def _day_of(word: str) -> str | None:
+    """'monday' / 'mon' / 'mondays' -> 'M'."""
+    return DAYS.get(word) or (DAYS.get(word[:-1]) if word.endswith("s") else None)
+
+
+def drop_request(text: str) -> dict | None:
+    """'drop the course which on monday' -> {"day": "M", "codes": set(), "words": ""};
+    'Drop CS3009301' -> {"day": None, "codes": {"CS3009301"}, "words": ""};
+    'drop operating systems' -> {"day": None, "codes": set(), "words": "operating systems"}.
+    Not a drop sentence, two weekdays, "drop everything" (nothing named) -> None (the model handles it)."""
+    m = DROP_RE.match(text or "")
+    if not m:
+        return None
+    target = m.group("target")
+    codes = {c.upper() for c in CODE_ANY_RE.findall(target)}
+    days, rest = set(), []
+    for w in re.findall(r"[a-z0-9']+", CODE_ANY_RE.sub(" ", target).lower()):
+        d = _day_of(w)
+        if d:
+            days.add(d)
+        elif w not in DROP_FILLER:
+            rest.append(w)
+    if len(days) > 1 or (not days and not codes and not rest) or set(rest) & {"everything", "all"}:
+        return None
+    return {"day": days.pop() if days else None, "codes": codes, "words": " ".join(rest)}
+
+
+def _title_fits(title: str, words: str) -> bool:
+    """'operating systems' fits 'Operating Systems'; 'computer graphics' fits 'Introduction to Computer Graphics'."""
+    if not words:
+        return False
+    if words in title.lower():
+        return True
+    title_words = {w for w in _words(title) if len(w) >= 4}
+    distinctive = (title_words - GENERIC_TITLE_WORDS) or title_words
+    return bool(distinctive) and len(distinctive & _words(words)) / len(distinctive) >= 0.6
+
+
+def drop_matches(req: dict, sections: list[dict]) -> list[dict]:
+    """The student's own sections that the drop request points at (sections: registration_service rows)."""
+    rows = sections
+    if req["day"]:
+        rows = [s for s in rows if any(mt["code"][:1] == req["day"] for mt in s.get("meetings") or [])]
+    if req["codes"]:
+        return [s for s in rows if s["section_id"] in req["codes"] or s["course_id"] in req["codes"]]
+    if req["words"]:
+        named = [s for s in rows if _title_fits(s["title"], req["words"])]
+        if named or not req["day"]:
+            return named                      # "drop my monday morning class": 'morning' names nothing -> by day
+    return rows if req["day"] else []
+
+
+DROP_CHOICE_NAME = "drop_choice"
+_OPTION_LINE = re.compile(r"^\((\d+)\)\s+([A-Z]{2}[0-9G][0-9]{2}[0-9A-Z][0357][0-9]{2})\b", re.MULTILINE)
+
+
+def pending_drop_choice(messages: list) -> list[dict] | None:
+    """Sections of our "which one do you want to drop?" list, if the previous turn ended with it.
+    The list is read back from our own message (name=drop_choice), then looked up again in the database."""
+    starts = [i for i, m in enumerate(messages) if _is_user(m)]
+    if len(starts) < 2:
+        return None
+    for m in reversed(messages[starts[-2]:starts[-1]]):
+        if getattr(m, "name", None) == DROP_CHOICE_NAME and isinstance(m.content, str):
+            ids = [sec for _, sec in sorted(_OPTION_LINE.findall(m.content), key=lambda x: int(x[0]))]
+            rows = [svc.get_section(sec) for sec in ids]
+            return [r for r in rows if r] or None
+    return None
+
+
+def is_no(text: str) -> bool:
+    """'no', 'cancel', 'keep it', 'never mind' -> True."""
+    words = set(re.findall(r"[a-z']+", (text or "").lower()))
+    return bool(words & NO_WORDS) and not words & {"yes", "drop"}
+
+
+def drop_choice(messages: list) -> str | None:
+    """The user's answer to our drop list -> the chosen section ID: '1', '(2)', 'CS3009301', the instructor's
+    name, or 'yes' when the list had one course. Anything else -> None."""
+    options = pending_drop_choice(messages)
+    texts = recent_user_texts(messages, 1)
+    if not options or not texts:
+        return None
+    text = re.sub(r"\b(drop|withdraw|remove)\b", " ", texts[0], flags=re.IGNORECASE)   # "drop 2", "drop it"
+    if is_no(text):
+        return None
+    bare = set(re.findall(r"[a-z0-9']+", text.lower())) - {"it", "please", "the", "one", "this", "that", "course"}
+    if len(options) == 1 and (is_yes(text) or (not bare and "?" not in text)):     # "yes", "drop it"
+        return options[0]["section_id"]
+    return resolve_choice(text, options)
+
+
 # ---------------------------------------------------------------- course plan -> "yes"
 YES_STRONG = {"yes", "y", "yeah", "yep", "ok", "okay", "sure", "confirm", "go"}
 YES_WORDS = YES_STRONG | {"please", "do", "it", "add", "them", "all", "ahead", "sounds", "good", "great", "fine",
@@ -319,7 +463,7 @@ def check_add(section_id: str, messages: list, brief, can_take=None) -> dict | N
 
 def check_drop(section_id: str, messages: list) -> dict | None:
     sec = section_id.strip().upper()
-    if sec in _said(messages):
+    if sec in _said(messages) or drop_choice(messages) == sec:
         return None
     section = svc.get_section(sec)
     if section is not None and names_course(section, messages):

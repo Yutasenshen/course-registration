@@ -10,6 +10,14 @@ plus one deterministic check node:
     START -> direct_add -> tools -> confirm      "Add Operating Systems" / "Add CS3009301": one course named
                                                   (several sections -> the numbered question)
     START -> direct_schedule -> tools -> answer  "Show my schedule" (list_my_enrollments, no model)
+    START -> direct_drop -> tools -> confirm     "Drop Operating Systems" / "Drop CS3009301": own course named
+    START -> direct_drop -> END                  "drop the course on Monday": list that day's own courses
+                                                  and ask which one (nothing dropped yet); the answer "1",
+                                                  the code or "yes" -> direct_drop -> tools -> confirm
+  instructors:
+    START -> direct_instructor -> tools -> answer / confirm
+                                                  "List my sections", "Show the roster of CS3026701",
+                                                  "Give B11315027 an A in CS3026701" (no model)
                        --final answer--> verify --problem (first time)--> assistant
                                                 --problem again---------> fixed "no change" reply -> END
                                                 --OK--------------------> END
@@ -38,8 +46,10 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from ollama import ResponseError
 
 from app import registration_service as svc
-from app.agent.guards import (add_request_target, is_schedule_request, pending_choice, pending_interest_question,
-                               plan_confirmed, recent_user_texts, resolve_choice, sections_named)
+from app.agent.guards import (DAY_NAMES, DROP_CHOICE_NAME, add_request_target, drop_choice, drop_matches,
+                               drop_request, grade_request, is_no, is_schedule_request, pending_choice,
+                               pending_drop_choice, pending_interest_question, plan_confirmed,
+                               recent_user_texts, resolve_choice, roster_request, sections_named)
 from app.agent.interests import ANY, extract_interests, normalize
 from app.agent.prompts import system_prompt
 from app.agent.replies import WRITE_TOOLS, read_reply, reply_for
@@ -69,6 +79,10 @@ SEATS_RE = re.compile(r"\b(\d+)\s*/\s*(\d+)(?=\s*(?:seats?|places?)\b)|\bseats?\
                       re.IGNORECASE)
 UNSURE_REPLY = ("Sorry, I could not confirm those details. Ask me about one course code "
                 "(for example CS3009301), or use the course search on this page.")
+# A tool call written as the answer text that _repair_text_tool_call could not turn into a real call:
+# never show the JSON to the user.
+NOT_UNDERSTOOD_REPLY = ("Sorry, I could not do that. Please say it in a simpler way, for example: "
+                        "Show my schedule, Add CS3009301, Drop CS3009301, or Drop the course on Monday.")
 
 
 class AssistantUnavailable(RuntimeError):
@@ -159,9 +173,18 @@ def _already_checked(messages: list) -> bool:
     return False
 
 
+def looks_like_tool_call(text: str) -> bool:
+    """'{"name":"query_catalog","sql":"SELECT ..."}' (also inside ``` fences) -> True."""
+    t = _strip_fences(text)
+    return t.startswith("{") and t.endswith("}") and re.search(r'"name"\s*:', t) is not None
+
+
 def verify(state: MessagesState):
     messages = state["messages"]
     text = messages[-1].content if isinstance(messages[-1].content, str) else ""
+    if looks_like_tool_call(text):
+        # Seen with Llama 3.2 3B: the call printed as text in a form we cannot run. Do not show JSON.
+        return {"messages": [AIMessage(content=NOT_UNDERSTOOD_REPLY)]}
     problems = []
     bad = unknown_ids(text)
     if bad:
@@ -234,6 +257,67 @@ def confirm(state: MessagesState):
 
 
 DIRECT_CALL_ID = "direct-choice"
+MY_SECTIONS_RE = re.compile(r"^\s*(?:please\s+)?(?:list|show|what\s+are|which\s+are)?\s*(?:me\s+)?(?:all\s+)?"
+                            r"(?:my|the)\s+(?:sections|courses|classes)(?:\s+i\s+teach)?(?:\s+please)?\s*[?.!]*\s*$"
+                            r"|^\s*what\s+(?:sections|courses|classes)\s+do\s+i\s+teach\s*[?.!]*\s*$", re.IGNORECASE)
+TEXT_CALL_RE = re.compile(r'^\s*\{\s*"name"\s*:\s*"(?P<name>\w+)"\s*,\s*"(?:parameters|arguments)"?\s*:?\s*'
+                          r'(?P<args>\{.*\})\s*\}\s*$', re.DOTALL)
+FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
+
+
+def _strip_fences(text: str) -> str:
+    m = FENCE_RE.match(text or "")
+    return (m.group(1) if m else (text or "")).strip()
+
+
+def _text_call(text: str) -> tuple[str, dict] | None:
+    """The (tool name, args) a text holds when the whole text is one tool call. Forms seen with Llama 3.2 3B:
+    {"name":"set_grade","parameters":{...}}, {"name":"set_grade","parameters{...}} (broken JSON) and
+    {"name":"query_catalog","sql":"SELECT ..."} (arguments next to the name)."""
+    t = _strip_fences(text)
+    try:
+        obj = json.loads(t)
+    except json.JSONDecodeError:
+        obj = None
+    if isinstance(obj, dict) and isinstance(obj.get("name"), str):
+        args = obj.get("parameters", obj.get("arguments"))
+        if args is None:
+            args = {k: v for k, v in obj.items() if k not in ("name", "type")}
+        return (obj["name"], args) if isinstance(args, dict) else None
+    m = TEXT_CALL_RE.match(t)
+    if not m:
+        return None
+    try:
+        args = json.loads(m.group("args"))
+    except json.JSONDecodeError:
+        return None
+    return (m.group("name"), args) if isinstance(args, dict) else None
+
+
+def _repair_text_tool_call(msg: AIMessage, tools: list) -> AIMessage:
+    """Seen with Llama 3.2 3B: the tool call written as the answer text, so nothing ran and the user saw JSON.
+    A text that is exactly one call of a known tool becomes a real tool call (its checks still apply).
+    Anything else that looks like a call is stopped in verify (NOT_UNDERSTOOD_REPLY)."""
+    if getattr(msg, "tool_calls", None) or not isinstance(msg.content, str):
+        return msg
+    found = _text_call(msg.content)
+    if not found or found[0] not in {t.name for t in tools}:
+        return msg
+    call = {"name": found[0], "args": found[1], "id": "text-call", "type": "tool_call"}
+    return AIMessage(content="", tool_calls=[call])
+
+
+def _drop_question(head: str, rows: list[dict]) -> str:
+    """Numbered list of the student's own sections; pending_drop_choice() reads the "(n) CODE" lines back."""
+    lines = [f"({i}) {r['section_id']} {r['title']} - {r.get('instructor') or 'TBA'} - {r['time']}"
+             for i, r in enumerate(rows, 1)]
+    if len(rows) == 1:
+        ask = 'Do you want to drop it? Type 1 or yes to drop it, or no to keep it.'
+    else:
+        numbers = " or ".join(str(i) for i in range(1, len(rows) + 1))
+        ask = (f"Which one do you want to drop? Type just the number ({numbers}) or the course code, "
+               "or no to keep them all.")
+    return head + "\n" + "\n".join(lines) + "\n" + ask
 
 
 def _chosen_section(messages: list) -> str | None:
@@ -252,9 +336,33 @@ def build_agent(principal: Principal, llm=None):
     system = SystemMessage(content=system_prompt(principal))
 
     def assistant(state: MessagesState):
-        return {"messages": [model.invoke([system] + _context(state["messages"]))]}
+        return {"messages": [_repair_text_tool_call(model.invoke([system] + _context(state["messages"])), tools)]}
+
+    def _instructor_call(messages: list) -> dict | None:
+        """The tool call an instructor's sentence asks for, when it holds every value; else None."""
+        texts = recent_user_texts(messages, 1)
+        if principal.role != "instructor" or not texts:
+            return None
+        text = texts[0]
+        grade = grade_request(text)
+        if grade:
+            return {"name": "set_grade", "args": grade}
+        section = roster_request(text)
+        if section:
+            return {"name": "list_roster", "args": {"section_id": section}}
+        if is_schedule_request(text) or MY_SECTIONS_RE.match(text):
+            return {"name": "list_my_sections", "args": {}}
+        return None
+
+    def direct_instructor(state: MessagesState):
+        call = {**_instructor_call(state["messages"]), "id": "direct-instructor", "type": "tool_call"}
+        return {"messages": [AIMessage(content="", tool_calls=[call], name="direct_instructor")]}
 
     def route_start(state: MessagesState) -> str:
+        if _instructor_call(state["messages"]):
+            return "direct_instructor"
+        if principal.role == "student" and _drop_step(state["messages"]):
+            return "direct_drop"
         if principal.role == "student" and _chosen_section(state["messages"]):
             return "direct_choice"
         if principal.role == "student" and plan_confirmed(state["messages"]):
@@ -267,6 +375,57 @@ def build_agent(principal: Principal, llm=None):
         if principal.role == "student" and texts and is_schedule_request(texts[0]):
             return "direct_schedule"
         return "assistant"
+
+    def _drop_step(messages: list) -> dict | None:
+        """What a drop request needs, decided without the model:
+        {"call": sec}     drop this section now (named by code / title, or chosen from our list);
+        {"ask": text}     our numbered list "which one do you want to drop?" (nothing dropped yet);
+        {"say": text}     a fixed reply (no course on that day, "no" to our list);
+        None              not a drop request we can read -> the normal routes / the model."""
+        texts = recent_user_texts(messages, 1)
+        if not texts:
+            return None
+        text = texts[0]
+        if pending_drop_choice(messages):
+            chosen = drop_choice(messages)
+            if chosen:
+                return {"call": chosen}
+            if is_no(text):
+                return {"say": "OK, I did not drop anything."}
+        req = drop_request(text)
+        if not req:
+            return None
+        rows = drop_matches(req, svc.get_enrollments(principal)["sections"])
+        if req["day"]:
+            day = DAY_NAMES[req["day"]]
+            if not rows:
+                return {"say": f"You have no course on {day}, so nothing was dropped. "
+                               "Ask \"Show my schedule\" to see your courses."}
+            return {"ask": _drop_question(f"Your courses on {day}:", rows)}
+        if len(rows) == 1:
+            return {"call": rows[0]["section_id"]}
+        if len(rows) > 1:
+            return {"ask": _drop_question("Several of your courses match:", rows)}
+        if req["codes"]:
+            return {"say": f"You are not enrolled in {', '.join(sorted(req['codes']))}, so nothing was dropped. "
+                           "Ask \"Show my schedule\" to see your courses."}
+        return None                                    # a title that is not one of the student's courses
+
+    def direct_drop(state: MessagesState):
+        """Drop requests are matched against the student's OWN schedule. A weekday never drops directly:
+        the student first picks from the numbered list. drop_course still runs every check."""
+        step = _drop_step(state["messages"])
+        if "call" in step:
+            call = {"name": "drop_course", "args": {"section_id": step["call"]}, "id": "direct-drop",
+                    "type": "tool_call"}
+            return {"messages": [AIMessage(content="", tool_calls=[call], name="direct_drop")]}
+        if "ask" in step:
+            return {"messages": [AIMessage(content=step["ask"], name=DROP_CHOICE_NAME)]}
+        return {"messages": [AIMessage(content=step["say"])]}
+
+    def after_direct_drop(state: MessagesState) -> str:
+        last = state["messages"][-1]
+        return "tools" if isinstance(last, AIMessage) and last.tool_calls else END
 
     def direct_schedule(state: MessagesState):
         """Seen with Llama 3.2 3B: get_section_schedule(section_id="list_my_enrollments"), then
@@ -349,8 +508,13 @@ def build_agent(principal: Principal, llm=None):
     builder.add_node("interest", interest)
     builder.add_node("direct_add", direct_add)
     builder.add_node("direct_schedule", direct_schedule)
+    builder.add_node("direct_instructor", direct_instructor)
+    builder.add_node("direct_drop", direct_drop)
     builder.add_conditional_edges(START, route_start, ["assistant", "direct_choice", "direct_plan", "interest",
-                                                      "direct_add", "direct_schedule"])
+                                                      "direct_add", "direct_schedule", "direct_instructor",
+                                                      "direct_drop"])
+    builder.add_conditional_edges("direct_drop", after_direct_drop, ["tools", END])
+    builder.add_edge("direct_instructor", "tools")
     builder.add_edge("direct_add", "tools")
     builder.add_edge("direct_schedule", "tools")
     builder.add_conditional_edges("interest", after_interest, ["tools", "assistant"])
