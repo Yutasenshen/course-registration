@@ -113,8 +113,17 @@ def _plan_reply(r: dict) -> str:
     return text + '\nReply "yes" to add all of them, or tell me which course you want instead.'
 
 
+ROSTER_ERRORS = {
+    "FORBIDDEN": "You can only see the students of sections you teach. Ask \"List my sections\" to see them.",
+    "SECTION_NOT_FOUND": "That course code does not exist. Ask \"List my sections\" to see yours.",
+}
+
+
 def describe_read(tool_name: str, r) -> str | None:
     """Fixed answer from a read tool's result, or None if the result is an error / unusable."""
+    if tool_name == "list_roster" and isinstance(r, dict) and r.get("code") in ROSTER_ERRORS:
+        # Seen with Llama 3.2 3B: FORBIDDEN -> "the course code is not unique, give me the semester".
+        return ROSTER_ERRORS[r["code"]]
     if isinstance(r, dict) and r.get("ok") is False:
         return None
     if tool_name == "list_my_sections" and isinstance(r, list):
@@ -222,7 +231,8 @@ def describe(tool_name: str, r: dict) -> str:
         return {
             "add": "I did not add anything. Tell me which course you want, for example: Add CS3009301. "
                    "To see what still fits your schedule, ask: What can I still take?",
-            "drop": "I did not drop anything. To drop a course, type its course code, for example: Drop CS3009301.",
+            "drop": "I did not drop anything. To drop a course, type its course code or its day, for example: "
+                    "Drop CS3009301, or Drop the course on Monday.",
         }.get(r.get("action"), "I did not change any grade. Tell me the course code, the student ID and the "
                                "grade, for example: Set B11315027 in CS3009301 to B+.")
     if tool_name == "add_course":

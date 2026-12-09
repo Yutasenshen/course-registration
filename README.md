@@ -16,6 +16,7 @@
 | 登入 / 登出，學生與教師權限分開 | ✅ | — | 完成 |
 | 搜尋課程 | ✅ | ✅ | 完成 |
 | 加選、退選 | ✅ | ✅ | 完成 |
+| 聊天退選：說課號、課名，或星期幾（“drop the course on Monday” 會先列出當天自己的課，選了編號才退） | — | ✅ | 完成 |
 | 真實課程資料：台科大 115 學年第 1 學期，電子、資工、機械、資管、設計系與全校通識共 528 班 | ✅ | ✅ | 完成 |
 | 依系所 / 通識（含向度 A～F）篩選課程：網頁下拉選單；聊天說 “general education courses about music”、“area C”、“Show CS courses” | ✅ | ✅ | 完成 |
 | 上課時間用台科大節次（`W6` = 週三第 6 節），衝堂 = 同一天同一節 | ✅ | ✅ | 完成 |
@@ -62,6 +63,8 @@ LLM 沒有呼叫工具就直接回答時 → verify 檢查 → 回覆
 | 查詢結果講錯（編造上課時間、名額，把搜尋結果說成「你有修」） | 查詢類工具的回覆也由程式依查詢結果產生，只列出工具回傳的欄位 | `app/agent/replies.py`、`graph.py` `answer` |
 | 「Add + 課名」時模型改去搜尋、或把工具名稱當成課號（`add_course(section_id="search_courses")`） | 「Add Operating Systems」「Add CS3009301」這種句子由程式直接對應到課程，不經過模型；有多班就出編號選單 | `app/agent/guards.py` `add_request_target`、`graph.py` `direct_add` |
 | 「Show my schedule」時把工具名稱當課號（`get_section_schedule(section_id="list_my_enrollments")`），再說「你沒有修課」 | 「Show my schedule」「my courses」由程式直接列出課表；`get_section_schedule` 收到不是課號的參數也改回學生自己的課表 | `app/agent/guards.py` `is_schedule_request`、`graph.py` `direct_schedule`、`tools.py` |
+| 老師說「an A」模型傳 `A+`；把工具呼叫當文字印出（`{"name":"set_grade",...}`）；被拒絕時編理由 | 「List my sections」「Show the roster of …」「Who is enrolled in …」「Give/Change … to B+」由程式直接處理；印成文字的工具呼叫改成真的呼叫（照樣經過防呆）；看別人名單被拒時用固定說明 | `app/agent/guards.py` `roster_request`、`grade_request`，`graph.py` `direct_instructor`、`_repair_text_tool_call` |
+| 學生說「drop the course which on monday」，模型把 `query_catalog` 的 JSON 直接印給使用者（參數沒包在 `parameters` 裡，修復沒認出） | 「Drop + 課號 / 課名」只在**自己的課**裡找，找到一門就直接退；「Drop + 星期幾」一律先列出當天自己的課 (1)(2)…，回編號、課號或 yes 才退，回 no 不動作；兩種 JSON 寫法都會修復，修不了的 JSON 改成固定說明，不會顯示給使用者 | `app/agent/guards.py` `drop_request`、`drop_matches`、`drop_choice`，`graph.py` `direct_drop`、`_text_call`、`verify` |
 | SQL 裡把文字寫成雙引號（`WHERE day = "F"`） | 不是欄位名稱的雙引號字自動改成單引號 | `app/agent/text_to_sql.py` |
 | 把問句當成 SQL 傳給 `query_catalog`（`"What is taught on Friday?"`） | 錯誤訊息附上 SQL 範例和星期代號，模型可以在同一輪重試 | `app/agent/text_to_sql.py` |
 | 沒有用工具就說出時間、名額 | `verify` 檢查時間和名額必須出現在工具結果裡，否則退回一次，再錯就回固定的「無法確認」 | `app/agent/graph.py` `verify` |
@@ -95,8 +98,8 @@ LLM 沒有呼叫工具就直接回答時 → verify 檢查 → 回覆
 | `mail/gmail_server.py` | MCP server：唯一的工具 `send_registration_email(event_id)`，收件人和內容由資料庫決定 |
 | `mail/notifier.py` | 背景程式：讀 `email_outbox`，透過 MCP 寄信並記錄結果 |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
-| `tests/` | 自動測試 134 項：API、選課規則、學號規則、權限、Agent 防呆（含編造時間 / 節次 / 名額）、寄信流程、歷史修剪、`seed.sql` 與 Excel 一致 |
-| `scripts/bench_chat.py` | 聊天速度量測：每句話各步驟的時間、呼叫的工具、token 數；`--compare` 比較兩次結果 |
+| `tests/` | 自動測試 146 項：API、選課規則、學號規則、權限、Agent 防呆（含編造時間 / 節次 / 名額）、寄信流程、歷史修剪、`seed.sql` 與 Excel 一致 |
+| `scripts/bench_chat.py` | 聊天速度與正確率量測：每句話各步驟的時間、呼叫的工具、token 數、是否答對；預設跑學生對話，`--role instructor` 跑老師對話（T0192：名單、給分、改分、看別人的課）；`--compare` 比較兩次結果 |
 
 ## 第一次安裝（Windows，在 Git Bash 執行）
 
@@ -105,9 +108,11 @@ LLM 沒有呼叫工具就直接回答時 → verify 檢查 → 回覆
 ```bash
 cd 專案資料夾
 
-# 1. Python 環境
-python -m venv .venv
-source .venv/Scripts/activate        # Mac: source .venv/bin/activate
+# 1. Python 環境（擇一）
+python -m venv .venv                 # A. venv（Git Bash）
+source .venv/Scripts/activate        #    Mac: source .venv/bin/activate
+# conda create -n coursereg python=3.11   # B. conda（命令提示字元 cmd / Anaconda Prompt）
+# conda activate coursereg
 pip install -r requirements.txt
 
 # 2. 資料庫（會問 postgres 的密碼）
@@ -132,16 +137,20 @@ ollama pull llama3.2:3b
 3. **用戶端** → 建立用戶端 → 類型選 **電腦版應用程式** → 下載 JSON。
 4. 改名成 `credentials.json`，放到 `mail/`（注意 Windows 隱藏副檔名，別變成 `credentials.json.json`）。
 5. 授權：`python mail/authorize.py` → 瀏覽器登入 → 「Google 尚未驗證」按**繼續** → 允許傳送郵件。會產生 `mail/token.json`。
-6. `.env` 設定 `MAIL_REDIRECT_TO=你的信箱`（測試資料的學生 email 是假的，信會改寄到這裡）。
+6. **收件人**：信寄到資料庫裡學生的 email。測試資料的 email 是假的 `@example.edu`，展示前用 pgAdmin 打開 `course_reg` → `students` 表，把要登入的學生（例如 Amy B11202012）的 `email` 改成自己的信箱並儲存。
+   只有想把**所有**信集中寄到同一個信箱時，才在 `.env` 加上 `MAIL_REDIRECT_TO=你的信箱`（這行優先於資料庫的 email；範本裡預設是註解掉的，填了假地址信就會寄丟）。
 
-## 每次啟動（3 個 Git Bash 視窗）
+## 每次啟動（3 個終端機視窗）
 
-每個視窗都先執行：
+每個視窗都先進入專案資料夾並啟動 Python 環境：
 
 ```bash
 cd 專案資料夾
-source .venv/Scripts/activate
+source .venv/Scripts/activate        # Git Bash + venv
+# conda activate coursereg           # cmd / Anaconda Prompt + conda（提示字元前已有 (coursereg) 就不用再做）
 ```
+
+cmd 沒有 `source` 指令；用 conda 的話也不需要它。
 
 | 視窗 | 指令 | 用途 | 可以關嗎 |
 | --- | --- | --- | --- |
@@ -180,7 +189,7 @@ Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:800
 **自動測試**（會清空 `course_reg_test`，不會動到 `course_reg`）：
 
 ```bash
-pytest -v        # 應該是 134 passed
+pytest -v        # 應該是 146 passed
 ```
 
 **手動測試**（B11202012 登入，視窗 B、C 開著）：
@@ -199,14 +208,20 @@ pytest -v        # 應該是 134 passed
 | Find courses 下拉選 General Education → 向度 C | 只列出美感與人生探索的通識課，課名旁有 `GE C` 標籤 |
 | 聊天：`Find general education courses about music` | 只列出通識課裡和 music 有關的班 |
 | 退選 CS3009301 | 收到 `... dropped` 信 |
+| 聊天：`drop the course on Monday` → `1` | 先列出自己星期一的課 (1)(2)…，**還沒退**；回編號、課號或 `yes` 才退選，回 `no` 不動作。用 B11315027 登入會列出 3 門 |
+| 用 `T0192` / `demo` 登入（教師），聊天：`Show the roster of CS3026701` | 列出 B11315027 Ben Lee；查 `CS3009301`（不是他教的）會被拒絕 |
+| 教師聊天：`Give B11315027 an A in CS3026701` | 成績存成 A，網頁名單同步更新 |
 | B11315027 加選 CS3008701 | 被擋：16 + 3 > 18 |
 | M11402005 加選 CS3009301 | 被擋：碩士生只能修研究所課 |
 
-查看寄信紀錄：
+查看寄信紀錄：在 pgAdmin 打開 `course_reg` → `email_outbox` 表（右鍵 → View/Edit Data → All Rows），或在終端機執行
 
 ```bash
-psql -U postgres -d course_reg -c "SELECT event_id, event_type, section_id, status, attempts FROM email_outbox"
+psql -U postgres -d course_reg -c "SELECT event_id, event_type, section_id, status, attempts, error FROM email_outbox"
 ```
+
+`status` 的意思：`PENDING` 排隊中（寄信程式沒開，或 `error` 欄有授權錯誤）· `SENT` 已寄出 · `FAILED` 重試 3 次仍失敗。
+加退選只負責把信記進這張表，真正寄信的是視窗 C 的 `mail.notifier`，所以它沒開時信只會排隊，不會遺失。
 
 ## 常見問題
 
@@ -215,11 +230,14 @@ psql -U postgres -d course_reg -c "SELECT event_id, event_type, section_id, stat
 | `createdb: command not found` / `psql: command not found` | PostgreSQL 不在 PATH：`echo 'export PATH="$PATH:/c/Program Files/PostgreSQL/版本/bin"' >> ~/.bashrc && source ~/.bashrc` |
 | `UnicodeDecodeError: 'cp950' codec` | 檔案裡有中文或全形符號。`requirements.txt`、`.sql`、`.env` 只用英文字元 |
 | `password authentication failed` | `.env` 的資料庫密碼錯誤 |
-| `ModuleNotFoundError` | 忘了 `source .venv/Scripts/activate` |
+| `ModuleNotFoundError` | 忘了啟動環境：`source .venv/Scripts/activate`（venv）或 `conda activate coursereg`（conda） |
+| `'source' is not recognized as an internal or external command` | 你在 cmd 不是 Git Bash。用 conda 的話執行 `conda activate coursereg`（已顯示 `(coursereg)` 就不用）；用 venv 的話執行 `.venv\Scripts\activate` |
 | 網頁 `ERR_CONNECTION_REFUSED` | 視窗 B 的 uvicorn 沒在跑 |
 | 聊天 `The assistant is unavailable: cannot reach Ollama` | Ollama 沒開，或沒有 `ollama pull llama3.2:3b` |
 | 聊天 `Server error (500)` | 看視窗 B 最下面的紅字 |
 | notifier `Stopped: AUTH: mail/token.json not found` | 還沒執行 `python mail/authorize.py`，或 `credentials.json` 檔名不對 |
+| `Missing ...\mail\credentials.json` | 檔名其實是 `credentials.json.json`（Windows 隱藏了副檔名）：`ren mail\credentials.json.json credentials.json`。新 clone 的資料夾沒有這個檔，要從 Google Cloud Console 重新下載 |
+| `email_outbox` 一直是 `PENDING`、沒收到信 | 視窗 C 的 `python -m mail.notifier` 沒開；不想常開就在展示前執行 `python -m mail.notifier --once` 一次寄完。也檢查 `.env` 沒有填錯的 `MAIL_REDIRECT_TO` |
 | notifier `AUTH: ... expired or revoked` | 測試中的 OAuth app 授權約 7 天過期，重跑 `python mail/authorize.py`；排隊的信不會遺失 |
 | 風扇很吵 | 模型在跑是正常的；不用時 `ollama stop llama3.2:3b` |
 | 聊天很慢 | 先確認 `.env` 是 `OLLAMA_BASE_URL=http://127.0.0.1:11434`（舊的 `.env` 要手動改）。再跑 `python scripts/bench_chat.py` 看每一步花多久、模型跑在 GPU 還是 CPU |

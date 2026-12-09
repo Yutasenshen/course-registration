@@ -168,6 +168,22 @@ def test_is_schedule_request():
         assert not is_schedule_request(text), text
 
 
+def test_instructor_sentences():
+    from app.agent.guards import grade_request, roster_request
+    assert roster_request("Show the roster of CS3026701") == "CS3026701"
+    assert roster_request("who is enrolled in cs3026701?") == "CS3026701"
+    assert roster_request("List students in CS3026701 please") == "CS3026701"
+    assert roster_request("Give B11315027 an A in CS3026701") is None
+    assert roster_request("Show CS3026701") is None                      # no roster word: the model decides
+    want = {"section_id": "CS3026701", "student_id": "B11315027", "grade": "A"}
+    assert grade_request("Give B11315027 an A in CS3026701") == want
+    assert grade_request("set b11315027 cs3026701 a") is None           # lower-case "a" is an article
+    assert grade_request("Change B11315027's grade in CS3026701 to B+") == {**want, "grade": "B+"}
+    assert grade_request("Give everyone an A") is None
+    assert grade_request("Give B11315027 an A or B in CS3026701") is None   # two grades
+    assert grade_request("What grade does B11315027 have in CS3026701?") is None
+
+
 def test_example_sql_in_the_hint_is_valid():
     from app.agent.text_to_sql import EXAMPLE_SQL
     r = run_catalog_query(EXAMPLE_SQL)
@@ -424,3 +440,25 @@ def test_schedule_without_section_gives_the_students_own_schedule():
 def test_instructor_schedule_without_section_asks_for_one():
     r = tool(make_instructor_tools(LAI), "get_section_schedule").invoke({"section_id": []})
     assert r["code"] == "NEED_SECTION_ID"
+
+
+def test_drop_request_parsing():
+    from app.agent.guards import drop_request
+    assert drop_request("drop the course which on monday") == {"day": "M", "codes": set(), "words": ""}
+    assert drop_request("Please drop my Mondays class.")["day"] == "M"
+    assert drop_request("Drop CS3009301") == {"day": None, "codes": {"CS3009301"}, "words": ""}
+    assert drop_request("withdraw from operating systems")["words"] == "operating systems"
+    assert drop_request("Drop everything") is None                   # names nothing: the model / guard handles it
+    assert drop_request("drop my monday and friday classes") is None  # two days
+    assert drop_request("What can I drop?") is None
+
+
+def test_drop_chosen_from_our_list_passes_the_guard():
+    from app.agent.guards import DROP_CHOICE_NAME
+    question = AIMessage(content="Your courses on Monday:\n(1) CS3004301 Introduction to Computer Networks - x - M1\n"
+                                 "(2) CS3009301 Operating Systems - Shin-Ming Cheng - M6,M7\nWhich one?",
+                         name=DROP_CHOICE_NAME)
+    state = {"messages": [HumanMessage(content="drop the monday course"), question, HumanMessage(content="2")]}
+    drop = tool(make_student_tools(BEN), "drop_course")
+    assert drop.invoke({"section_id": "CS3004301", "state": state})["code"] == "NOT_REQUESTED"   # not the chosen one
+    assert drop.invoke({"section_id": "CS3009301", "state": state})["ok"] is True

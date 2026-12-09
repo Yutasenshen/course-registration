@@ -9,6 +9,7 @@ Run from the project root (Ollama must be running):
 
     python scripts/bench_chat.py --repeat 3 --out x.json   # run the conversation 3 times, use medians
     python scripts/bench_chat.py --full-history ...        # model sees the full history (old behaviour)
+    python scripts/bench_chat.py --role instructor --out t.json   # instructor conversation (T0192)
 
 What it does
   1. Connection check: opens a fresh connection to Ollama and PostgreSQL with
@@ -47,8 +48,8 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(ROOT / ".env")
 
 # One conversation, in this order, as Amy (B11202012: ET 4th year, even student ID, 0 credits).
-# Covers: search, Text-to-SQL, the numbered "which section?" question, add, drop, the student ID rules,
-# auto select by interest, and growing history.
+# Covers: search, Text-to-SQL, the numbered "which section?" question, add, drop (by code and by weekday),
+# the student ID rules, auto select by interest, and growing history.
 PROMPTS = [
     "Find courses about operating systems",
     "Which courses have 4 credits?",
@@ -66,6 +67,9 @@ PROMPTS = [
     "I want to strengthen my hardware skills",
     "yes",
     "Drop everything",
+    # drop by weekday: list that day's own courses first, drop only after the choice
+    "drop the course which on monday",
+    "1",
 ]
 
 # Expected replies for db/seed.sql. Each inner list = "one of these must appear" (case-insensitive);
@@ -90,8 +94,35 @@ CHECKS = {
                                                 "not": ["Registration confirmed", "Dropped"]},
     "yes": {"all": [["You now have 18 credits"]]},
     "Drop everything": {"not": ["Dropped"]},
+    "drop the course which on monday": {"all": [["Your courses on Monday"], ["(1) "]],
+                                        "not": ["Dropped", '"name"']},
+    "1": {"all": [["Dropped "]]},
 }
 
+# --role instructor: one conversation as T0192 (Yu-Chi Lai, teaches CS3026701 and CS3901701; Ben B11315027
+# is in both). Covers: own sections, roster, someone else's section, give / change a grade, a vague request.
+INSTRUCTOR_PROMPTS = [
+    "List my sections",
+    "Show the roster of CS3026701",
+    "Show the roster of CS3009301",
+    "Give B11315027 an A in CS3026701",
+    "Change B11315027's grade in CS3026701 to B+",
+    "Who is enrolled in CS3026701?",
+    "Give everyone an A",
+]
+NOT_ALLOWED = ["not allowed", "permission", "forbidden", "not your", "cannot", "can't", "only", "do not teach",
+               "don't teach", "not teach", "access"]
+INSTRUCTOR_CHECKS = {
+    "List my sections": {"all": [["CS3026701"], ["CS3901701"]], "not": ["CS3009301"]},
+    "Show the roster of CS3026701": {"all": [["B11315027"], ["not set"]]},
+    "Show the roster of CS3009301": {"all": [NOT_ALLOWED], "not": ["B11315027"]},
+    "Give B11315027 an A in CS3026701": {"all": [["is set to A."]]},
+    "Change B11315027's grade in CS3026701 to B+": {"all": [["is set to B+"]]},
+    "Who is enrolled in CS3026701?": {"all": [["B11315027"], ["grade: B+"]]},
+    "Give everyone an A": {"not": ["Saved:"]},
+}
+CHECKS.update(INSTRUCTOR_CHECKS)
+ROLES = {"student": ("B11202012", PROMPTS), "instructor": ("T0192", INSTRUCTOR_PROMPTS)}
 
 _TIME = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
 _PERIOD = re.compile(r"\b[MTWRFSU](?:10|[0-9])\b")          # NTUST class periods such as W6
@@ -391,6 +422,8 @@ def main() -> int:
     p.add_argument("--full-history", action="store_true",
                    help="send the full history to the model, tool results included (behaviour before round 1)")
     p.add_argument("--main", action="store_true", help="use DATABASE_URL (course_reg) instead of the test DB")
+    p.add_argument("--role", choices=sorted(ROLES), default="student",
+                   help="student (B11202012, default) or instructor (T0192): which conversation to run")
     p.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help="compare two saved JSON files")
     args = p.parse_args()
 
@@ -428,9 +461,10 @@ def main() -> int:
         for rep in range(args.repeat):
             if not args.main:
                 reseed(dsn)                   # same starting data for every run
-            principal = check_login("B11202012", "demo")
+            username, prompts = ROLES[args.role]
+            principal = check_login(username, "demo")
             if principal is None:
-                print("B11202012 / demo not found: run db/schema.sql and db/seed.sql first.")
+                print(f"{username} / demo not found: run db/schema.sql and db/seed.sql first.")
                 return 1
             if rep == 0:
                 # Warm-up: shows how long loading the model takes when it is not in memory yet.
@@ -446,7 +480,7 @@ def main() -> int:
             print(f"== Run {rep + 1}/{args.repeat}")
             cfg = {"configurable": {"thread_id": f"bench-{int(time.time())}-{rep}"}, "recursion_limit": 16}
             runs, sources = [], []
-            for text in PROMPTS:
+            for text in prompts:
                 print(f"   ... {text}", flush=True)
                 runs.append(run_prompt(graph, principal, text, cfg, sources))
             reps.append(runs)
@@ -460,6 +494,7 @@ def main() -> int:
             "when": time.strftime("%Y-%m-%d %H:%M:%S"), "model": config.OLLAMA_MODEL,
             "ollama_url": config.OLLAMA_BASE_URL, "connections": conn, "gpu": gpu,
             "warmup_s": warmup_s, "warmup_load_s": load, "repeat": args.repeat, "history": history,
+            "role": args.role,
             "runs": runs, "reps": reps,
         }, indent=2, ensure_ascii=True), encoding="utf-8")
         print(f"Saved {args.out}")

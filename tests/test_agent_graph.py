@@ -498,3 +498,94 @@ def test_show_my_schedule_works_even_with_the_wrong_tool_call():
     reply = run("Can you tell me which classes I have?", [bad], user_id=950, student_id=BEN_ID)[-1].content
     assert reply.startswith("You are enrolled in:\n• CS3003301 Discrete Mathematics")
     assert reply.endswith("Total: 16 / 18 credits.")
+
+
+# ---------------------------------------------------------------- instructor conversation (no model needed)
+def teacher_run(text, replies, user_id):
+    principal = Principal(user_id=user_id, role="instructor", name="Yu-Chi Lai", instructor_id="T0192")
+    agent = graph.build_agent(principal, llm=ScriptedModel(messages=iter(replies)))
+    out = agent.invoke({"messages": [HumanMessage(content=text)]},
+                       config={"configurable": {"thread_id": f"t-{user_id}"}, "recursion_limit": 16})
+    return out["messages"][-1].content
+
+
+def test_instructor_requests_need_no_model():
+    """Seen with Llama 3.2 3B: grade "A+" for "an A", tool calls printed as text, an invented reason for a refusal."""
+    assert teacher_run("List my sections", [], 960).startswith("Here is what I found:\n• CS3026701")
+    assert teacher_run("Show the roster of CS3026701", [], 960) == (
+        "Students in CS3026701 Introduction to Computer Graphics:\n• B11315027 Ben Lee (grade: not set)")
+    assert teacher_run("Show the roster of CS3009301", [], 960).startswith(
+        "You can only see the students of sections you teach.")
+    assert teacher_run("Give B11315027 an A in CS3026701", [], 960) == (
+        "Saved: the grade of B11315027 in CS3026701 is set to A.")
+    assert teacher_run("Change B11315027's grade in CS3026701 to B+", [], 960) == (
+        "Saved: the grade of B11315027 in CS3026701 is set to B+.")
+    assert teacher_run("Who is enrolled in CS3026701?", [], 960).endswith("B11315027 Ben Lee (grade: B+)")
+
+
+def test_tool_call_printed_as_text_is_run_with_its_checks():
+    as_text = AIMessage(content='{"name":"set_grade","parameters{"section_id":"CS3026701",'
+                                '"student_id":"B11315027","grade":"A"}}')
+    reply = teacher_run("Give everyone an A", [as_text], 961)
+    assert reply.startswith("I did not change any grade.")            # ran, and the guard refused it
+    as_text = AIMessage(content='{"name":"list_roster","parameters":{"section_id":"CS3901701"}}')
+    assert teacher_run("Can you tell me about the lab class?", [as_text], 962).startswith(
+        "Students in CS3901701")
+
+
+# ---------------------------------------------------------------- drop by weekday / title (student, no model)
+# Ben's Monday courses: CS3004301 (M1,M2), CS3009301 (M6,M7), CS3901701 (M9,M10). Tuesday: CS3009301 only.
+def test_drop_by_weekday_lists_that_days_courses_and_drops_nothing():
+    """Seen with Llama 3.2 3B: 'drop the course which on monday' -> a query_catalog call printed as JSON."""
+    reply = run("drop the course which on monday", [], user_id=970, student_id=BEN_ID)[-1].content
+    assert reply.startswith("Your courses on Monday:\n(1) CS3004301")
+    assert "(2) CS3009301 Operating Systems" in reply and "(3) CS3901701" in reply
+    assert "Which one do you want to drop?" in reply
+    assert credits(970, BEN_ID) == 16                                   # nothing dropped yet
+    reply = run("2", [], user_id=970, student_id=BEN_ID)[-1].content
+    assert reply == "Dropped CS3009301. You now have 13 credits."
+
+
+def test_drop_by_weekday_with_one_course_still_asks_first():
+    reply = run("Drop my Tuesday class", [], user_id=971, student_id=BEN_ID)[-1].content
+    assert reply.startswith("Your courses on Tuesday:\n(1) CS3009301 Operating Systems")
+    assert "Type 1 or yes" in reply and credits(971, BEN_ID) == 16
+    assert run("no", [], user_id=971, student_id=BEN_ID)[-1].content == "OK, I did not drop anything."
+    assert credits(971, BEN_ID) == 16
+    run("Drop my Tuesday class", [], user_id=971, student_id=BEN_ID)
+    assert run("yes", [], user_id=971, student_id=BEN_ID)[-1].content.startswith("Dropped CS3009301.")
+
+
+def test_drop_on_a_day_without_courses():
+    reply = run("drop the course on friday", [], user_id=972, student_id=BEN_ID)[-1].content
+    assert reply.startswith("You have no course on Friday, so nothing was dropped.")
+
+
+def test_drop_by_title_or_code_needs_no_model():
+    assert run("Drop Operating Systems", [], user_id=973, student_id=BEN_ID)[-1].content.startswith(
+        "Dropped CS3009301.")
+    assert run("drop cs3026701", [], user_id=973, student_id=BEN_ID)[-1].content.startswith("Dropped CS3026701.")
+    assert run("Drop CS3008701", [], user_id=973, student_id=BEN_ID)[-1].content.startswith(
+        "You are not enrolled in CS3008701")
+
+
+def test_old_drop_list_is_not_reused_later():
+    run("drop the course on monday", [], user_id=974, student_id=BEN_ID)
+    run("Show my schedule", [], user_id=974, student_id=BEN_ID)
+    reply = run("2", [AIMessage(content="What would you like to do with 2?")], user_id=974,
+                student_id=BEN_ID)[-1].content
+    assert reply == "What would you like to do with 2?" and credits(974, BEN_ID) == 16
+
+
+def test_tool_call_with_arguments_next_to_the_name_is_run():
+    """Seen with Llama 3.2 3B: {"name":"query_catalog","sql":"..."} (no "parameters") shown to the user as JSON."""
+    as_text = AIMessage(content='{"name":"query_catalog","sql":"SELECT section_id, title, day, period '
+                                "FROM course_catalog WHERE section_id = 'CS3009301'\"}")
+    reply = run("When does Operating Systems section 1 meet?", [as_text], user_id=975)[-1].content
+    assert reply.startswith("Here is what I found") and "CS3009301" in reply and '"name"' not in reply
+
+
+def test_tool_call_text_that_cannot_run_is_never_shown():
+    as_text = AIMessage(content='```json\n{"name":"cancel_everything","args":{}}\n```')
+    reply = run("hmm", [as_text], user_id=976)[-1].content
+    assert reply == graph.NOT_UNDERSTOOD_REPLY
