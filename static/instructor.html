@@ -8,7 +8,7 @@
 </head>
 <body>
   <header class="app-header">
-    <div class="brand">Course <span>Registration</span></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">CR</span><div>Course <span>Registration</span></div></div>
     <span id="mock-badge" class="mock-badge hidden" title="Fake data: page opened as a file. Run the backend and open http://localhost:8000/ for real data.">Mock mode</span>
     <div class="header-spacer"></div>
     <div class="user-chip">
@@ -20,6 +20,12 @@
 
   <div class="layout">
     <main class="main-col">
+      <!-- 頁首大標題 -->
+      <section class="hero">
+        <p class="hero-kicker">Instructor</p>
+        <h1 id="hero-title">Welcome.</h1>
+        <p class="hero-sub">Pick a section to see its roster and enter grades, or ask the assistant.</p>
+      </section>
       <section class="card">
         <div class="card-head"><h2>My sections</h2><span class="sub muted">Select one to see its roster</span></div>
         <div class="card-body">

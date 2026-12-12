@@ -13,6 +13,7 @@ class LoginBody(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+# 登入：驗證帳密後把身分存進 session
 @router.post("/login")
 def login(body: LoginBody, request: Request):
     principal = check_login(body.username.strip(), body.password)
@@ -22,6 +23,7 @@ def login(body: LoginBody, request: Request):
     return {"ok": True, "role": principal.role, "name": principal.name}
 
 
+# 登出：清除這位使用者的聊天記憶與 session
 @router.post("/logout")
 def logout(request: Request):
     data = request.session.get("user")
@@ -31,6 +33,7 @@ def logout(request: Request):
     return {"ok": True}
 
 
+# 目前登入者的基本資料，網頁用來顯示名字與角色
 @router.get("/me")
 def me(user: Principal = Depends(current_user)):
     return {"user_id": user.user_id, "name": user.name, "role": user.role}

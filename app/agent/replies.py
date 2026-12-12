@@ -11,12 +11,15 @@ are shown, so the reply cannot contain invented times, seats or enrollments.
 import json
 import re
 
+# 寫入工具：執行後由 confirm 節點用固定句子回報
 WRITE_TOOLS = {"add_course", "drop_course", "set_grade"}
+# 讀取工具：執行後由 answer 節點直接列出結果
 READ_TOOLS = {"search_courses", "get_section_schedule", "query_catalog",
               "list_my_enrollments", "list_my_sections", "list_roster", "suggest_courses",
-              "plan_courses"}
+              "plan_courses", "list_department_topics"}
 
 
+# 一個班級的一行文字：班號、課名、學分、教師、時間、名額
 def _brief_line(s: dict) -> str:
     """One line for a section in the tools' compact form (tools._brief)."""
     extra = [f"{s['credits']} credits"] if s.get("credits") is not None else []
@@ -41,6 +44,7 @@ def _slot_order(r: dict) -> tuple:
             PERIOD_ORDER.index(period) if period in PERIOD_ORDER else 99)
 
 
+# 把 Text-to-SQL 的結果（每節一列）合併成每班一行
 def _catalog_lines(rows: list[dict]) -> list[str]:
     """query_catalog rows (one row per class period) -> one line per section, only returned columns.
     Periods are shown in NTUST notation: W6,W7 (TR-512)."""
@@ -82,6 +86,27 @@ def _catalog_lines(rows: list[dict]) -> list[str]:
     return lines
 
 
+# 沒排進方案的興趣：逐一說明原因，能自己加選的列出來
+MISSING_WHY = {
+    "general_only": "the only {t} courses you could take are general education courses, which you asked me to leave out.",
+    "busy": "every {t} course open to you overlaps your schedule, is full, or needs more credits than you have left.",
+    "not_eligible": "no {t} course is open to you (department, year or degree rules).",
+}
+
+
+def _missing_lines(r: dict) -> str:
+    out = []
+    for m in r.get("missing_interests") or []:
+        t = m["interest"]
+        if m["status"] == "fits_alone" and m.get("options"):
+            out.append(f"No {t} course fits into this plan together with the others. You can still add one "
+                       f"yourself instead of a course above:\n" + "\n".join(_brief_line(o) for o in m["options"]))
+        elif m["status"] in MISSING_WHY:
+            out.append(f"No {t} course in this plan: " + MISSING_WHY[m["status"]].format(t=t))
+    return ("\n" + "\n".join(out)) if out else ""
+
+
+# 自動選課方案的回覆：列出建議班級，並詢問是否全部加選
 def _plan_reply(r: dict) -> str:
     cur, mx, left = r.get("current_credits"), r.get("max_credits"), r.get("remaining_credits")
     have = f"You have {cur} / {mx} credits"
@@ -110,6 +135,9 @@ def _plan_reply(r: dict) -> str:
         text += " That is as close to 18 as your schedule allows."
     if notes:
         text += "\n" + " ".join(notes)
+    text += _missing_lines(r)
+    if r.get("exclude_general"):
+        text += '\nGeneral education courses are left out, as you asked (say "include general courses" to bring them back).'
     return text + '\nReply "yes" to add all of them, or tell me which course you want instead.'
 
 
@@ -119,6 +147,7 @@ ROSTER_ERRORS = {
 }
 
 
+# 依讀取工具的種類產生固定格式回覆；結果是錯誤時回傳 None
 def describe_read(tool_name: str, r) -> str | None:
     """Fixed answer from a read tool's result, or None if the result is an error / unusable."""
     if tool_name == "list_roster" and isinstance(r, dict) and r.get("code") in ROSTER_ERRORS:
@@ -137,6 +166,10 @@ def describe_read(tool_name: str, r) -> str | None:
         scope = ("general education" if r.get("dept") == "GEN" else f"{r['dept']} department") if r.get("dept") else ""
         if r.get("area"):
             scope += f", area {r['area']}"
+        if r.get("topic"):
+            scope = ", ".join(x for x in (f"topic: {r['topic']}", scope) if x)
+        if r.get("general_left_out"):
+            scope = ", ".join(x for x in (scope, "general education left out") if x)
         head = f"Here is what I found ({scope}):\n" if scope else "Here is what I found:\n"
         return (head + "\n".join(_brief_line(s) for s in r["sections"])
                 + (f"\n... and {more} more. Add a word to narrow the search." if more > 0 else ""))
@@ -158,6 +191,13 @@ def describe_read(tool_name: str, r) -> str | None:
                 + ' - or say "anything".')
     if tool_name == "plan_courses" and isinstance(r, dict) and "sections" in r:
         return _plan_reply(r)
+    if tool_name == "list_department_topics" and isinstance(r, dict) and "topics" in r:
+        if not r["topics"]:
+            return f"I found no course topics for {r.get('department_name')} this term."
+        lines = [f"• {x['topic']}: {x['you_can_take']} of {x['sections']} sections open to you" for x in r["topics"]]
+        return (f"Course topics of {r.get('department_name')} ({r.get('department')}) this term:\n" + "\n".join(lines)
+                + '\nTo plan around one, say for example "auto select ' + r["topics"][0]["topic"]
+                + ' courses to 18 credits".')
     if tool_name == "suggest_courses" and isinstance(r, dict) and "sections" in r:
         have = f"You have {r.get('current_credits')} / {r.get('max_credits')} credits"
         if not r["sections"]:
@@ -180,6 +220,17 @@ def describe_read(tool_name: str, r) -> str | None:
 
 
 YEAR_NAMES = {1: "first", 2: "second", 3: "third", 4: "fourth"}
+
+
+# 把錯誤代碼（衝堂、超修、額滿…）轉成給使用者看的說明
+# ISO 時間字串轉成台北時間，例如 Tue 2027-01-05 09:00
+def _taipei(iso: str | None) -> str:
+    from datetime import datetime, timedelta, timezone
+    try:
+        t = datetime.fromisoformat(iso).astimezone(timezone(timedelta(hours=8)))
+    except (TypeError, ValueError):
+        return str(iso)
+    return t.strftime("%a %Y-%m-%d %H:%M")
 
 
 def _reason(r: dict) -> str:
@@ -205,10 +256,16 @@ def _reason(r: dict) -> str:
         return f"students of {', '.join(r.get('excluded_depts') or [])} may not take this section."
     if code == "ID_PARITY":
         return f"this section is only for students whose student ID ends in an {r.get('id_parity')} number."
+    if code == "REGISTRATION_CLOSED":
+        # 不在加退選開放時段：說明開放或截止的時間（台北時間）
+        if r.get("state") == "not_open":
+            return f"add / drop opens on {_taipei(r.get('opens_at'))} (Taipei time); you can browse courses until then."
+        return f"add / drop closed on {_taipei(r.get('closes_at'))} (Taipei time)."
     return {
         "ALREADY_ENROLLED": "you are already enrolled in this section.",
         "SAME_COURSE": f"you already take another section of this course ({r.get('existing_section')}).",
         "SECTION_FULL": "this section is full.",
+        "SECTION_CANCELLED": "this section has been cancelled by the registrar.",
         "SECTION_NOT_FOUND": "that course code does not exist. Try \"Find courses about ...\" first.",
         "NOT_ENROLLED": "that enrollment does not exist.",
         "GRADED": "the course already has a grade and cannot be dropped.",
@@ -217,6 +274,7 @@ def _reason(r: dict) -> str:
     }.get(code, r.get("message", code or "unknown error."))
 
 
+# 寫入工具的固定回覆：成功或失敗都依資料庫實際回傳的結果
 def describe(tool_name: str, r: dict) -> str:
     if r.get("code") == "NEED_USER_CHOICE":
         opts = r["options"]
@@ -252,6 +310,7 @@ def describe(tool_name: str, r: dict) -> str:
     return json.dumps(r)
 
 
+# 一次加選多門課（自動選課）時，整理成功與失敗的清單
 def _batch_add_reply(results: list[dict]) -> str:
     """Several add_course results at once (a confirmed plan): one line each, then the final total."""
     lines, totals = [], []
@@ -266,6 +325,7 @@ def _batch_add_reply(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# confirm 節點使用：把本輪所有寫入工具的結果組成回覆
 def reply_for(tool_messages: list) -> str:
     """One reply for all write-tool results of the latest tool step."""
     parsed = []
@@ -290,6 +350,7 @@ _SECTION_ID = re.compile(r"\b[A-Z]{2}[0-9G]\d{2}[0-9A-Z][0357]\d{2}\b")
 _CATALOG_TOOLS = {"search_courses", "get_section_schedule", "query_catalog", "suggest_courses"}
 
 
+# answer 節點使用：把讀取工具的結果組成回覆
 def read_reply(tool_messages: list, student: bool = True) -> str | None:
     """The answer for a tool step that only ran read tools: every result in fixed words.
     None if any of them failed (the model then sees the error and can retry, e.g. fix its SQL)."""

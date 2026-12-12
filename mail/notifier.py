@@ -26,14 +26,19 @@ from psycopg.rows import dict_row
 
 from app.config import DATABASE_URL
 
+# 要啟動的 MCP server 程式
 SERVER = Path(__file__).resolve().with_name("gmail_server.py")
+# 每封信最多嘗試寄 3 次
 MAX_ATTEMPTS = 3
 
 
+# Gmail 授權失效時停止整個 worker
 class StopWorker(Exception):
     """Gmail authorization is broken: retrying would not help."""
 
 
+# 取出一筆待寄事件並標記為 SENDING
+# FOR UPDATE SKIP LOCKED：跳過其他 worker 正在處理的列，避免同一封信寄兩次
 def claim(conn):
     return conn.execute(
         """UPDATE email_outbox SET status = 'SENDING', attempts = attempts + 1
@@ -48,6 +53,7 @@ def claim(conn):
     ).fetchone()
 
 
+# 更新事件狀態、錯誤訊息與 Gmail message id
 def _set(conn, event_id, status, *, error=None, message_id=None, undo_attempt=False):
     conn.execute(
         """UPDATE email_outbox
@@ -58,6 +64,7 @@ def _set(conn, event_id, status, *, error=None, message_id=None, undo_attempt=Fa
     )
 
 
+# 處理所有待寄事件：逐筆呼叫 MCP 工具寄信並記錄結果
 async def process_pending(call_tool, dsn: str = DATABASE_URL) -> dict:
     """Send every PENDING event once. `call_tool(event_id)` returns the MCP tool's result dict."""
     counts = {"sent": 0, "retry": 0, "failed": 0}
@@ -68,27 +75,32 @@ async def process_pending(call_tool, dsn: str = DATABASE_URL) -> dict:
                 result = await call_tool(event_id)
             except ToolError as e:                      # the server says it did NOT send
                 msg = str(e)
+                # 授權錯誤：退回 PENDING、不計入嘗試次數，並停止 worker
                 if msg.startswith("AUTH:"):
                     _set(conn, event_id, "PENDING", error=msg, undo_attempt=True)
                     raise StopWorker(msg) from e
+                # 其他錯誤：未達 3 次就留在 PENDING 下一輪重試，達到就標記 FAILED
                 final = job["attempts"] >= MAX_ATTEMPTS
                 _set(conn, event_id, "FAILED" if final else "PENDING", error=msg)
                 counts["failed" if final else "retry"] += 1
                 print(f"  event {event_id}: {'FAILED' if final else 'will retry'} ({msg})")
                 if not final:
                     break                                # try again on the next round
+            # 逾時或崩潰：不確定有沒有寄出，標記 FAILED 避免重複寄信
             except Exception as e:                       # timeout / crash: maybe sent, maybe not
                 _set(conn, event_id, "FAILED",
                      error=f"UNKNOWN_OUTCOME: {e!r}. Check the Gmail Sent folder before resending.")
                 counts["failed"] += 1
                 print(f"  event {event_id}: unknown outcome, marked FAILED ({e!r})")
             else:
+                # 寄送成功：標記 SENT 並記下 Gmail message id
                 _set(conn, event_id, "SENT", message_id=result["message_id"])
                 counts["sent"] += 1
                 print(f"  event {event_id}: sent to {result.get('to')} (Gmail id {result['message_id']})")
     return counts
 
 
+# 啟動時提醒：有事件卡在 SENDING（上次寄到一半中斷）
 def _warn_stuck(dsn: str) -> None:
     with psycopg.connect(dsn) as conn:
         n = conn.execute("SELECT count(*) FROM email_outbox WHERE status = 'SENDING'").fetchone()[0]
@@ -97,6 +109,7 @@ def _warn_stuck(dsn: str) -> None:
               "Check the Gmail Sent folder, then set them to SENT or PENDING by hand.")
 
 
+# 主程式：啟動 MCP server，每隔幾秒檢查一次 email_outbox
 async def main() -> int:
     parser = argparse.ArgumentParser(description="Send pending registration emails.")
     parser.add_argument("--once", action="store_true", help="process pending events once and exit")
@@ -108,12 +121,14 @@ async def main() -> int:
     env = {"DATABASE_URL": DATABASE_URL}
     if os.environ.get("MAIL_REDIRECT_TO"):
         env["MAIL_REDIRECT_TO"] = os.environ["MAIL_REDIRECT_TO"]
+    # 以 stdio 子程序方式啟動 gmail_server.py
     transport = PythonStdioTransport(SERVER, env=env, python_cmd=sys.executable)
 
     async with Client(transport) as client:
         tools = [t.name for t in await client.list_tools()]
         print(f"Connected to MCP server {SERVER.name}, tools: {tools}")
 
+        # 呼叫 MCP 工具 send_registration_email
         async def call(event_id: int) -> dict:
             result = await client.call_tool("send_registration_email", {"event_id": event_id}, timeout=60)
             return result.data

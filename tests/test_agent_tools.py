@@ -462,3 +462,36 @@ def test_drop_chosen_from_our_list_passes_the_guard():
     drop = tool(make_student_tools(BEN), "drop_course")
     assert drop.invoke({"section_id": "CS3004301", "state": state})["code"] == "NOT_REQUESTED"   # not the chosen one
     assert drop.invoke({"section_id": "CS3009301", "state": state})["ok"] is True
+
+
+def test_plan_covers_every_interest():
+    """Before: the 20 candidates were all ET hardware courses, so 'hardware + ai' gave no AI course."""
+    from app import registration_service as svc
+    plan = svc.plan_sections(AMY, ["hardware", "ai"])
+    assert plan["total_after"] == 18 and not plan["missing_interests"]
+    assert {m for s in plan["sections"] for m in s["matches"]} == {"hardware", "ai"}
+
+
+def test_plan_can_leave_out_general_education():
+    from app import registration_service as svc
+    plan = svc.plan_sections(BEN, exclude_general=True)                 # Ben: 2 credits left
+    assert all(s["level"] != "general" for s in plan["sections"])
+    assert svc.plan_sections(BEN)["sections"][0]["level"] == "general"  # default: a 2-credit GE course
+
+
+def test_department_topics():
+    from app import registration_service as svc
+    r = svc.department_topics(AMY)
+    assert r["department"] == "ET" and r["topics"][0]["topic"] == "hardware"
+    assert all(t["you_can_take"] <= t["sections"] for t in r["topics"])
+
+
+def test_conversation_sentences():
+    from app.agent import guards as g
+    assert g.topic_search_target("no, find some courses which are related to ai") == "ai"
+    assert g.topic_search_target("i want Artificial Intelligence") == "Artificial Intelligence"
+    assert g.topic_search_target("I want to drop CS3009301") is None
+    assert g.wants_new_topic("i want to change topic") and g.wants_new_topic("another topic")
+    assert g.general_preference("don't suggest general courses to me") == "exclude"
+    assert g.general_preference("include general courses again") == "include"
+    assert g.wants_department_topics("tell me the topics which are included in my department")

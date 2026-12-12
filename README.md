@@ -13,7 +13,7 @@
 
 | 功能 | 網頁 | 聊天 | 狀態 |
 | --- | --- | --- | --- |
-| 登入 / 登出，學生與教師權限分開 | ✅ | — | 完成 |
+| 登入 / 登出，學生、教師、管理者權限分開 | ✅ | — | 完成 |
 | 搜尋課程 | ✅ | ✅ | 完成 |
 | 加選、退選 | ✅ | ✅ | 完成 |
 | 聊天退選：說課號、課名，或星期幾（“drop the course on Monday” 會先列出當天自己的課，選了編號才退） | — | ✅ | 完成 |
@@ -28,6 +28,9 @@
 | Text-to-SQL 唯讀查詢課程目錄（例：Which courses have 4 credits?） | — | ✅ | 完成 |
 | 自動選課：從現有學分補到 18，依興趣挑課，回 `yes` 才加選 | — | ✅ | 完成 |
 | 加選 / 退選成功寄 Gmail 確認信（COMMIT 後才寄） | ✅ | ✅ | 完成，已實測 |
+| 管理者：開新課程與新班、編輯班級（教師、上課時段與教室、人數、備註、修課限制）、取消開課（已選學生自動退選並寄信）、重新開課 | ✅ | — | 完成 |
+| 管理者：設定加退選開放時段；開放前學生看到開放時間與倒數，可以瀏覽但不能加退選 | ✅ | ✅ | 完成 |
+| 管理者：選課總覽、操作紀錄、代學生加退選（需填原因）、重設密碼與停用帳號 | ✅ | — | 完成 |
 
 ## 系統怎麼運作
 
@@ -83,9 +86,10 @@ LLM 沒有呼叫工具就直接回答時 → verify 檢查 → 回覆
 | `app/main.py` | FastAPI 進入點，同時提供 `static/` 網頁 |
 | `app/config.py` | 從 `.env` 讀設定 |
 | `app/db.py` | PostgreSQL 連線池 |
-| `app/auth.py` | 登入、密碼檢查、權限（`require_student` / `require_instructor`） |
-| `app/registration_service.py` | **選課規則**：加選、退選、名單、成績 |
-| `app/routes/` | REST API：`session.py`、`courses.py`、`enrollments.py`、`instructor.py`、`chat.py` |
+| `app/auth.py` | 登入、密碼檢查、權限（`require_student` / `require_instructor` / `require_admin`）、停用帳號 |
+| `app/registration_service.py` | **選課規則**：加選、退選（含開放時段、取消開課檢查）、名單、成績 |
+| `app/admin_service.py` | **管理者規則**：開課 / 取消 / 重新開課、編輯班級（教室與教師撞期、人數、學生衝堂需確認）、開放時段、總覽、操作紀錄、代學生加退選、帳號 |
+| `app/routes/` | REST API：`session.py`、`courses.py`、`enrollments.py`、`instructor.py`、`chat.py`、`admin.py`（`/api/admin/...`） |
 | `app/agent/tools.py` | Agent 能用的工具（依角色不同），含唯讀的 `suggest_courses`（列出還能加的班）和 `plan_courses`（排出一組不衝堂、補滿學分的課，使用者回 `yes` 才加選） |
 | `app/agent/interests.py` | 把學生說的興趣（英文或中文）對應到課程主題；模型沒有正確呼叫工具時的備援 |
 | `app/agent/guards.py` | 寫入工具的防呆：只能加選 / 退選 / 改成績使用者自己說出的對象；選班可以只打字母 |
@@ -98,7 +102,7 @@ LLM 沒有呼叫工具就直接回答時 → verify 檢查 → 回覆
 | `mail/gmail_server.py` | MCP server：唯一的工具 `send_registration_email(event_id)`，收件人和內容由資料庫決定 |
 | `mail/notifier.py` | 背景程式：讀 `email_outbox`，透過 MCP 寄信並記錄結果 |
 | `static/` | 前端，說明見 [`static/README.md`](static/README.md) |
-| `tests/` | 自動測試 146 項：API、選課規則、學號規則、權限、Agent 防呆（含編造時間 / 節次 / 名額）、寄信流程、歷史修剪、`seed.sql` 與 Excel 一致 |
+| `tests/` | 自動測試 166 項（含 `test_admin.py`）：API、選課規則、學號規則、權限、Agent 防呆（含編造時間 / 節次 / 名額）、寄信流程、歷史修剪、`seed.sql` 與 Excel 一致 |
 | `scripts/bench_chat.py` | 聊天速度與正確率量測：每句話各步驟的時間、呼叫的工具、token 數、是否答對；預設跑學生對話，`--role instructor` 跑老師對話（T0192：名單、給分、改分、看別人的課）；`--compare` 比較兩次結果 |
 
 ## 第一次安裝（Windows，在 Git Bash 執行）
@@ -158,6 +162,8 @@ cmd 沒有 `source` 指令；用 conda 的話也不需要它。
 | B | `uvicorn app.main:app --reload` | 網站與 API | 不行，關了網頁打不開 |
 | C | `python -m mail.notifier` | 寄確認信 | 不行，關了信會排隊，重開才補寄 |
 
+偷懶的做法：直接雙擊專案根目錄的 `start.bat`，它會用 conda 環境 `coursereg` 自動開好視窗 B、C（已經在跑的不會重複開），等網站好了再自動打開瀏覽器。
+
 Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:8000/>，用 `B11202012` / `demo` 登入（學號大小寫都可以）。
 
 - 重置資料（視窗 A，伺服器開著也可以）：再跑一次 `schema.sql` 和 `seed.sql`。想省略輸入密碼可先 `export PGPASSWORD=密碼`（只在該視窗有效）。
@@ -180,6 +186,9 @@ Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:800
 | M11402005 | Frank，電子所碩一 | 只能修研究所課；加大學部的課會被擋 |
 | T0192 | Yu-Chi Lai | 名單、成績：CS3026701、CS3901701（Ben 有修）；不能看別人的課 |
 | T0141 | Shin-Ming Cheng | CS3009301（Ben 有修） |
+| admin | 管理者（Registrar Office） | 進入管理頁：取消 CS3009301 → Ben 被退選並收到信；把開放時段改到未來 → 學生登入看到開放時間 |
+
+預設的加退選開放時段是 2026/12/01 09:00 到 2027/01/31 17:00（台北時間），由 `admin` 在 Add / drop period 修改；在時段外，學生只能瀏覽，網頁和聊天都不能加退選。
 
 教師帳號是 `T0001` 起的編號，每位授課教師都有（共 209 位），可以在資料庫查：
 `psql -U postgres -d course_reg -c "SELECT instructor_id, name FROM instructors WHERE name ILIKE '%lai%'"`
@@ -189,7 +198,7 @@ Ollama 在右下角背景執行，不用開視窗。打開 <http://localhost:800
 **自動測試**（會清空 `course_reg_test`，不會動到 `course_reg`）：
 
 ```bash
-pytest -v        # 應該是 146 passed
+pytest -v        # 應該是 166 passed
 ```
 
 **手動測試**（B11202012 登入，視窗 B、C 開著）：
@@ -213,6 +222,10 @@ pytest -v        # 應該是 146 passed
 | 教師聊天：`Give B11315027 an A in CS3026701` | 成績存成 A，網頁名單同步更新 |
 | B11315027 加選 CS3008701 | 被擋：16 + 3 > 18 |
 | M11402005 加選 CS3009301 | 被擋：碩士生只能修研究所課 |
+| `admin` 登入 → Sections → CS3009301 → Cancel section（填原因） | Ben 被退選，`email_outbox` 多一筆 `CANCELLED`；學生搜尋不到這班；操作紀錄有一筆 |
+| `admin` → Sections → 編輯 CS3009301，把時間改到 W9 | 跳出「Ben 會和 CS3003301 衝堂」的確認；按 Save anyway 後 Ben 收到 `CHANGED` 信 |
+| `admin` → Add / drop period 改成明天開放 → 用 B11202012 登入 | 顯示「Course registration is not open yet」、開放時間與倒數；按 Browse 可以看課但不能加退選 |
+| `admin` → Accounts → 停用 B11202012 | Amy 立刻被登出，之後無法登入；重新啟用後恢復 |
 
 查看寄信紀錄：在 pgAdmin 打開 `course_reg` → `email_outbox` 表（右鍵 → View/Edit Data → All Rows），或在終端機執行
 

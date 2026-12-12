@@ -6,11 +6,26 @@
   <title>Sign in · Course Registration</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
-<body>
+<body class="login-body">
+  <!-- 背景 3D 場景（純裝飾）：圖層與環繞文字由 js/login-scene.js 產生 -->
+  <div class="login-scene" aria-hidden="true">
+    <div class="login-floor"></div>
+    <div class="login-shadow"></div>
+    <div class="login-stage">
+      <h2 class="login-word">NTUST</h2>
+      <div class="login-float">
+        <div class="login-halo"></div>
+        <div class="login-mascot" id="login-mascot"></div>
+        <div class="login-ring"><div class="spinner" id="login-ring"></div></div>
+      </div>
+    </div>
+    <div class="login-cube"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+
   <main class="login-page">
     <form id="login-form" class="card login-card" novalidate>
-      <h1>Course <span style="color: var(--accent)">Registration</span></h1>
-      <p class="muted" style="margin: 0">Sign in as a student or an instructor.</p>
+      <h1>Welcome back</h1>
+      <p class="muted" style="margin: 0">Sign in to plan and register your courses.</p>
 
       <div class="form-field">
         <label for="username">Username</label>
@@ -18,27 +33,42 @@
       </div>
       <div class="form-field">
         <label for="password">Password</label>
-        <input id="password" class="input" type="password" autocomplete="current-password" required>
+        <div class="pw-wrap">
+          <input id="password" class="input" type="password" autocomplete="current-password" required>
+          <button id="pw-toggle" class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false">Show</button>
+        </div>
       </div>
 
       <div id="login-error" class="form-error hidden" role="alert"></div>
 
-      <button class="btn btn-primary" type="submit" style="width: 100%; margin-top: 18px; padding: 9px">Sign in</button>
+      <button class="btn btn-primary" type="submit" style="width: 100%; margin-top: 22px; height: 46px; font-size: 15px">Sign in</button>
 
       <div id="demo-accounts" class="demo-accounts hidden">
         <div class="muted">Mock mode · demo accounts (password <span class="code">demo</span>):</div>
         <div id="demo-list"></div>
       </div>
+      <div class="login-foot">Data Base Design · Final Project · NTUST</div>
     </form>
   </main>
 
   <script src="js/mock.js"></script>
   <script src="js/api.js"></script>
   <script src="js/ui.js"></script>
+  <script src="js/login-scene.js"></script>
   <script>
     const form = document.getElementById('login-form');
     const errorBox = document.getElementById('login-error');
-    const goHome = role => { location.href = role === 'student' ? 'student.html' : 'instructor.html'; };
+    // 顯示／隱藏密碼
+    const pw = document.getElementById('password');
+    const pwToggle = document.getElementById('pw-toggle');
+    pwToggle.addEventListener('click', () => {
+      const show = pw.type === 'password';
+      pw.type = show ? 'text' : 'password';
+      pwToggle.textContent = show ? 'Hide' : 'Show';
+      pwToggle.setAttribute('aria-pressed', String(show));
+      pwToggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    });
+    const goHome = role => { location.href = HOME_PAGES[role] || 'index.html'; };
 
     // Already signed in? Skip the form.
     api('GET', '/api/me', null, { noRedirect: true }).then(me => goHome(me.role)).catch(() => {});

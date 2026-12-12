@@ -30,14 +30,17 @@
 
 | 檔案 | 內容 |
 | --- | --- |
-| `index.html` | 登入頁 |
+| `index.html` | 登入頁（左邊 3D 場景：老虎＋鴨子、後方大字 NTUST、環繞文字；右邊登入卡片） |
 | `student.html` | 學生：週課表、已選課程、搜尋加選、聊天 |
 | `instructor.html` | 教師：我的課程、修課名單、登錄成績、聊天 |
+| `admin.html` | 管理者：選課總覽、班級管理（開課 / 編輯 / 取消）、加退選開放時段、代學生加退選、帳號、操作紀錄（沒有聊天機器人；Mock mode 不支援） |
 | `css/style.css` | 全部樣式 |
 | `js/api.js` | `api()` 呼叫後端、錯誤訊息；`USE_MOCK` 自動切換 |
 | `js/ui.js` | DOM 小工具、toast、確認視窗、header |
 | `js/chat.js` | 聊天視窗（兩個頁面共用） |
-| `js/student.js` / `js/instructor.js` | 各頁面邏輯 |
+| `js/student.js` / `js/instructor.js` / `js/admin.js` | 各頁面邏輯（學生頁在加退選未開放時顯示開放時間與倒數） |
+| `js/login-scene.js` | 登入頁 3D 場景：疊出老虎＋鴨子的厚度、排好環繞文字 |
+| `img/mascot*.png` | 登入頁的老虎＋鴨子圖（正面、側邊厚度、墊底剪影） |
 | `js/mock.js` | 假後端：同樣的 API 路徑、JSON 格式、錯誤碼與基本選課規則（不含學號、系所規則） |
 
 ## 前後端的約定

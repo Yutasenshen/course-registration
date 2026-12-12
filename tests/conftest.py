@@ -38,6 +38,8 @@ def fresh_db():
         conn.execute("SET client_min_messages = warning")
         conn.execute(SCHEMA)
         conn.execute(SEED)
+        # the seeded add / drop period has fixed dates: keep it open while the tests run, whatever the date
+        conn.execute("UPDATE registration_periods SET opens_at = '2000-01-01', closes_at = '2100-01-01'")
     yield
 
 

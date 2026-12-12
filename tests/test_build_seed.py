@@ -37,6 +37,16 @@ def test_rules_from_notes():
         ("ET", "excluded"), ("MI", "excluded"), ("CS", "excluded")]
 
 
+def test_chinese_notes_are_kept_for_students():
+    """The Chinese export's 備註 is stored as written (HTML removed), written as an ASCII U&'' literal."""
+    assert b.clean_notes_zh("甲班／英語授課／<B style='color:red'>PBL課程</B> ／／英語授課") == "甲班／英語授課／PBL課程"
+    assert b.clean_notes_zh("") == ""
+    assert b.qu("限29人") == "U&'\\9650" + "29" + "\\4EBA'"
+    assert b.qu("PBL") == "'PBL'" and b.qu(None) == "NULL"
+    sql, _ = b.build()
+    assert "('CS3009301', 'CS3009', '1151', true, 55, NULL, true, NULL, NULL, U&'\\7532\\73ED')" in sql   # 甲班
+
+
 def test_sections_that_cannot_be_registered_online_are_left_out():
     assert b.excluded("授權碼方式選課／限23人", "") == "授權碼方式選課"
     assert b.excluded("", "Not available add course online, contact course-offering department")

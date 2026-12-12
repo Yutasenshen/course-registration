@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Administration · Course Registration</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">CR</span><div>Course <span>Registration</span></div></div>
+    <span id="mock-badge" class="mock-badge hidden">Mock mode</span>
+    <div class="header-spacer"></div>
+    <span id="period-pill" class="period-pill"></span>
+    <div class="user-chip">
+      <span id="user-name"></span>
+      <span id="user-role" class="role-badge"></span>
+    </div>
+    <button id="logout-btn" class="btn btn-sm">Sign out</button>
+  </header>
+
+  <!-- 管理者頁面：分頁切換 -->
+  <nav class="tabs" role="tablist" aria-label="Administration">
+    <button class="tab" role="tab" data-tab="overview">Overview</button>
+    <button class="tab" role="tab" data-tab="sections">Sections</button>
+    <button class="tab" role="tab" data-tab="period">Add / drop period</button>
+    <button class="tab" role="tab" data-tab="students">Student enrollments</button>
+    <button class="tab" role="tab" data-tab="accounts">Accounts</button>
+    <button class="tab" role="tab" data-tab="log">Activity log</button>
+  </nav>
+
+  <main class="admin-main">
+    <!-- 選課總覽 -->
+    <section id="tab-overview" class="tab-panel">
+      <div id="stat-grid" class="stat-grid"></div>
+      <div class="two-col">
+        <section class="card">
+          <div class="card-head"><h2>Full sections</h2><span id="full-count" class="sub muted"></span></div>
+          <div class="table-wrap"><table class="data"><thead><tr><th>Code</th><th>Course</th><th>Instructor</th><th>Seats</th></tr></thead>
+            <tbody id="full-body"></tbody></table></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Most popular</h2><span class="sub muted">by share of seats taken</span></div>
+          <div class="table-wrap"><table class="data"><thead><tr><th>Code</th><th>Course</th><th>Instructor</th><th>Seats</th></tr></thead>
+            <tbody id="busy-body"></tbody></table></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 班級管理：搜尋、開新課程與新班、編輯、取消與重新開課 -->
+    <section id="tab-sections" class="tab-panel hidden">
+      <section class="card">
+        <div class="card-head">
+          <h2>Sections</h2><span id="term-pill" class="term-pill"></span>
+          <div class="head-actions">
+            <button id="new-course-btn" class="btn btn-sm" type="button">+ New course</button>
+            <button id="new-section-btn" class="btn btn-sm btn-primary" type="button">+ New section</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <form id="sec-search" class="search-row search-pill">
+            <input id="sec-q" class="input" type="search" placeholder="Course name, code or instructor" autocomplete="off">
+            <select id="sec-dept" class="input filter-select" aria-label="Department"><option value="">All departments</option></select>
+            <select id="sec-status" class="input filter-select" aria-label="Status">
+              <option value="">Open and cancelled</option><option value="open">Open</option><option value="cancelled">Cancelled</option>
+            </select>
+            <button class="btn btn-primary" type="submit">Search</button>
+          </form>
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>Code</th><th>Course</th><th>Time</th><th>Instructor</th><th>Seats</th><th>Status</th><th></th></tr></thead>
+              <tbody id="sec-body"></tbody>
+            </table>
+          </div>
+          <div id="sec-pager" class="pager"></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- 加退選開放時段 -->
+    <section id="tab-period" class="tab-panel hidden">
+      <section class="card narrow">
+        <div class="card-head"><h2>Add / drop period</h2><span id="period-state" class="sub"></span></div>
+        <div class="card-body">
+          <p class="muted" style="margin-top:0">Students can add and drop courses only between these two times (Taipei time).
+            Outside them they can still browse courses and see their schedule.</p>
+          <form id="period-form" class="form-grid">
+            <div class="form-field"><label for="opens-at">Opens</label><input id="opens-at" class="input" type="datetime-local" required></div>
+            <div class="form-field"><label for="closes-at">Closes</label><input id="closes-at" class="input" type="datetime-local" required></div>
+            <div class="form-actions"><button class="btn btn-primary" type="submit">Save period</button></div>
+          </form>
+          <div id="period-preview" class="preview-box"></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- 代學生加退選 -->
+    <section id="tab-students" class="tab-panel hidden">
+      <section class="card">
+        <div class="card-head"><h2>Add or drop for a student</h2>
+          <span class="sub muted">Skips the add / drop period and the capacity limit. Every other rule still applies.</span></div>
+        <div class="card-body">
+          <!-- 輸入學號查詢學生，找到後才顯示課表與加選表單 -->
+          <form id="stu-search" class="search-row search-pill">
+            <input id="stu-q" class="input" type="search" placeholder="Student ID, e.g. B11202012" aria-label="Student ID" maxlength="10" autocomplete="off" required>
+            <button class="btn btn-primary" type="submit">Search</button>
+          </form>
+          <div id="stu-schedule"><p class="empty">Enter a student ID to see the student's courses.</p></div>
+          <form id="stu-add" class="form-grid three hidden">
+            <div class="form-field"><label for="stu-section">Section code</label>
+              <input id="stu-section" class="input" placeholder="e.g. CS3009301" autocomplete="off" required></div>
+            <div class="form-field grow"><label for="stu-reason">Reason (kept in the activity log)</label>
+              <input id="stu-reason" class="input" placeholder="e.g. Approved by the department" maxlength="300"></div>
+            <div class="form-actions"><button class="btn btn-primary" type="submit">Add for student</button></div>
+          </form>
+        </div>
+      </section>
+    </section>
+
+    <!-- 帳號管理 -->
+    <section id="tab-accounts" class="tab-panel hidden">
+      <section class="card">
+        <div class="card-head"><h2>Accounts</h2></div>
+        <div class="card-body">
+          <form id="acc-search" class="search-row search-pill">
+            <input id="acc-q" class="input" type="search" placeholder="Username or name" autocomplete="off">
+            <select id="acc-role" class="input filter-select" aria-label="Role">
+              <option value="">All roles</option><option value="student">Students</option>
+              <option value="instructor">Instructors</option><option value="admin">Administrators</option>
+            </select>
+            <button class="btn btn-primary" type="submit">Search</button>
+          </form>
+          <div class="table-wrap">
+            <table class="data"><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Status</th><th></th></tr></thead>
+              <tbody id="acc-body"></tbody></table>
+          </div>
+          <div id="acc-pager" class="pager"></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- 操作紀錄 -->
+    <section id="tab-log" class="tab-panel hidden">
+      <section class="card">
+        <div class="card-head"><h2>Activity log</h2><span class="sub muted">Every change made by an administrator, newest first</span></div>
+        <div class="table-wrap">
+          <table class="data"><thead><tr><th>Time (Taipei)</th><th>By</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+            <tbody id="log-body"></tbody></table>
+        </div>
+        <div id="log-pager" class="pager" style="padding: 0 18px 14px"></div>
+      </section>
+    </section>
+  </main>
+
+  <div id="toast-root"></div>
+  <script src="js/mock.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/admin.js"></script>
+</body>
+</html>

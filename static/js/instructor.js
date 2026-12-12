@@ -1,7 +1,9 @@
 // instructor.js — list my sections, view the roster, assign or update grades.
 
+// 目前正在查看名單的班級
 let currentSection = null;
 
+// 載入教師自己的授課班級，顯示成卡片
 async function loadSections() {
   const sections = await api('GET', '/api/instructor/sections');
   const box = document.getElementById('section-list');
@@ -18,11 +20,14 @@ async function loadSections() {
       onclick: () => loadRoster(s.section_id),
     },
       el('div', { class: 'code' }, s.section_id),
-      el('div', {}, s.title),
-      el('div', { class: 'meta' }, `${s.enrolled}/${s.capacity} students · ${formatMeetings(s.meetings)}`)));
+      el('div', { class: 'title' }, s.title),
+      // 人數與上課時間分兩行，不換行
+      el('div', { class: 'meta' }, `${s.enrolled}/${s.capacity} students`),
+      el('div', { class: 'meta', title: formatMeetings(s.meetings) }, formatMeetings(s.meetings))));
   }
 }
 
+// 載入某班的修課名單，每位學生一個成績下拉選單與儲存按鈕
 async function loadRoster(sectionId) {
   currentSection = sectionId;
   document.querySelectorAll('.section-card').forEach(c => c.classList.toggle('active', c.dataset.id === sectionId));
@@ -40,13 +45,15 @@ async function loadRoster(sectionId) {
     const select = el('select', { class: 'input', 'aria-label': `Grade for ${st.name}` },
       el('option', { value: '' }, '—'),
       GRADES.map(g => el('option', { value: g, selected: g === st.grade }, g)));
-    const savedTag = el('span', { class: 'saved-tag hidden' }, 'Saved');
+    const savedTag = el('span', { class: 'saved-tag hidden' }, '✓ Saved');
     const saveBtn = el('button', { class: 'btn btn-sm', disabled: true }, 'Save');
 
+    // 成績有變動才啟用儲存按鈕
     select.addEventListener('change', () => {
       saveBtn.disabled = select.value === (st.grade || '');
       savedTag.classList.add('hidden');
     });
+    // 儲存成績：呼叫 PUT /api/sections/{班號}/grades/{學號}，空白代表清除成績
     saveBtn.addEventListener('click', async () => {
       saveBtn.disabled = true;
       try {
@@ -69,14 +76,17 @@ async function loadRoster(sectionId) {
   }
 }
 
+// 聊天給分後重新整理班級與名單
 async function refreshAll() {
   await loadSections();
   if (currentSection) await loadRoster(currentSection);
 }
 
+// 頁面啟動：確認是教師身分、初始化聊天面板、載入授課班級
 (async function main() {
   const me = await initHeader('instructor');
   if (!me) return;
+  document.getElementById('hero-title').textContent = `Hello, ${me.name}.`;
 
   initChat({
     greeting: `Hello ${me.name}. Ask me about your rosters or grades (in English).`,
