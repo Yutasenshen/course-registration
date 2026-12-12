@@ -8,12 +8,13 @@
 </head>
 <body>
   <header class="app-header">
-    <div class="brand">Course <span>Registration</span></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">CR</span><div>Course <span>Registration</span></div></div>
     <span id="mock-badge" class="mock-badge hidden" title="Fake data: page opened as a file. Run the backend and open http://localhost:8000/ for real data.">Mock mode</span>
     <div class="header-spacer"></div>
     <div id="credit-meter" class="credit-meter" aria-live="polite">
       <div class="bar"><div class="fill" style="width: 0"></div></div>
       <span class="label">– / 18 credits</span>
+      <span class="max-tag hidden">Max reached</span>
     </div>
     <div class="user-chip">
       <span id="user-name"></span>
@@ -22,18 +23,41 @@
     <button id="logout-btn" class="btn btn-sm">Sign out</button>
   </header>
 
+  <!-- 加退選尚未開放或已截止時顯示的頁面：大字寫出開放時間與倒數 -->
+  <section id="period-gate" class="gate hidden" aria-live="polite">
+    <div id="gate-card" class="gate-card">
+      <div id="gate-icon" class="gate-icon"></div>
+      <p id="gate-kicker" class="gate-kicker"></p>
+      <h1 id="gate-title"></h1>
+      <div id="gate-label" class="gate-label"></div>
+      <div id="gate-time" class="gate-time"></div>
+      <div class="gate-tz">Taipei time (UTC+8)</div>
+      <div id="gate-countdown" class="countdown"></div>
+      <p id="gate-sub" class="gate-sub"></p>
+      <button id="gate-browse" class="btn btn-outline" type="button">Browse courses and my schedule (view only)</button>
+    </div>
+  </section>
+  <!-- 開放前瀏覽時，頁面上方的提示列 -->
+  <div class="layout-wrap"><div id="view-only-bar" class="view-only-bar hidden"></div></div>
+
   <div class="layout">
     <main class="main-col">
+      <!-- 頁首大標題：問候、學期與加退選狀態、學分 -->
+      <section class="hero">
+        <p id="hero-kicker" class="hero-kicker"></p>
+        <h1 id="hero-title">Welcome.</h1>
+        <p id="hero-sub" class="hero-sub"></p>
+      </section>
       <!-- My schedule -->
       <section class="card">
         <div class="card-head">
           <h2>My schedule</h2>
-          <span id="term-label" class="muted"></span>
+          <span id="term-label" class="term-pill"></span>
         </div>
         <div class="card-body">
           <div id="timetable" class="timetable"></div>
           <div class="table-wrap" style="margin-top: 16px">
-            <table class="data">
+            <table class="data enrolled">
               <thead><tr><th>Code</th><th>Course</th><th>Credits</th><th>Time</th><th>Grade</th><th></th></tr></thead>
               <tbody id="enrolled-body"></tbody>
             </table>
@@ -46,14 +70,14 @@
       <section class="card">
         <div class="card-head"><h2>Find courses</h2></div>
         <div class="card-body">
-          <form id="search-form" class="search-row">
+          <form id="search-form" class="search-row search-pill">
             <select id="dept-select" class="input filter-select" aria-label="Department">
               <option value="">All departments</option>
             </select>
             <select id="area-select" class="input filter-select hidden" aria-label="General education area">
               <option value="">All areas (A-F)</option>
             </select>
-            <input id="search-input" class="input" placeholder="Course name, code or instructor (e.g. operating systems, CS3009, Lai)" aria-label="Search courses">
+            <input id="search-input" class="input" type="search" placeholder="Search by course name, code or instructor" aria-label="Search courses">
             <button class="btn btn-primary" type="submit">Search</button>
           </form>
           <div class="table-wrap">
@@ -62,7 +86,22 @@
               <tbody id="results-body"></tbody>
             </table>
             <div id="results-empty" class="empty hidden">No matching courses.</div>
-            <div id="results-more" class="empty hidden"></div>
+            <!-- 換頁：每頁筆數、上一頁／下一頁、目前顯示第幾筆 -->
+            <div id="pager" class="pager hidden">
+              <span id="pager-info" class="muted"></span>
+              <div class="pager-controls">
+                <label class="muted" for="page-size">Rows per page</label>
+                <select id="page-size" class="input page-size">
+                  <option value="10">10</option>
+                  <option value="20" selected>20</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                </select>
+                <button id="page-prev" class="btn btn-sm" type="button" aria-label="Previous page">‹ Prev</button>
+                <span id="page-label" class="page-label"></span>
+                <button id="page-next" class="btn btn-sm" type="button" aria-label="Next page">Next ›</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>

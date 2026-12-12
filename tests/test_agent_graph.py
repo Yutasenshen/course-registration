@@ -270,7 +270,8 @@ def test_failed_read_tool_goes_back_to_the_model():
     fixed_sql = "SELECT section_id, title, slot, room FROM course_catalog WHERE day = 'F' AND department = 'MI'"
     msgs = run("What is taught on Friday?", [catalog_call("What is taught on Friday?"),      # rejected
                                              catalog_call(fixed_sql)], user_id=915)          # model retries
-    assert msgs[-1].content.startswith("Here is what I found:\n• MI2105701 Webpages Development: F2,F3,F4 (RB-510)")
+    assert msgs[-1].content.startswith("Here is what I found:\n")       # the SQL has no ORDER BY: any row order
+    assert "• MI2105701 Webpages Development: F2,F3,F4 (RB-510)" in msgs[-1].content
     assert "• MI5319701 Management of Information Security: F6,F7,F8 (MA-316)" in msgs[-1].content
 
 
@@ -589,3 +590,53 @@ def test_tool_call_text_that_cannot_run_is_never_shown():
     as_text = AIMessage(content='```json\n{"name":"cancel_everything","args":{}}\n```')
     reply = run("hmm", [as_text], user_id=976)[-1].content
     assert reply == graph.NOT_UNDERSTOOD_REPLY
+
+
+# ---------------------------------------------------------------- the conversation tested on 2026-12-12
+def test_conversation_with_two_interests_topic_search_and_no_general_courses():
+    """Every turn after the focus answer is handled without the model (no scripted replies)."""
+    uid = 960
+    run("Auto select courses to 18 credits", [plan_call(interests=None)], user_id=uid)
+    plan = run("hardware、deep learning", [AIMessage(content="Sure!")], user_id=uid)[-1].content
+    assert plan.startswith("Focus: hardware, ai.") and "Total after adding: 18 / 18" in plan
+    assert "- matches: ai" in plan and "- matches: hardware" in plan          # both interests in the plan
+
+    again = run("there are no courses include deep learning or ai in your suggestion", [], user_id=uid)[-1].content
+    assert again.startswith("Focus: ai, hardware.") and "- matches: ai" in again
+
+    found = run("no, find some courses which are related to ai", [], user_id=uid)[-1].content
+    assert found.startswith("Here is what I found (topic: ai):") and "CS3008701 Introduction to Artificial" in found
+    assert "ADG026301" not in found                                            # not the whole catalog
+
+    ai = run("i want Artificial Intelligence", [], user_id=uid)[-1].content
+    assert ai.startswith("Here is what I found (topic: ai):\n• CS3008701 Introduction to Artificial Intelligence")
+
+    net = run("which courses are related to network", [], user_id=uid)[-1].content
+    assert net.startswith("Here is what I found (topic: networking):") and "CS3004301" in net
+
+    for text in ("i want to change topic", "another topic"):
+        ask = run(text, [], user_id=uid)[-1].content
+        assert "What would you like to focus on?" in ask, text
+
+    no_ge = run("don't suggest general courses to me", [], user_id=uid)[-1].content
+    assert no_ge.startswith("Focus: ai, hardware.") and "General education courses are left out" in no_ge
+    assert "general education area" not in no_ge.split("General education courses are left out")[0]
+    ai_again = run("find courses related to ai", [], user_id=uid)[-1].content
+    assert "general education left out" in ai_again and "TCG123301" not in ai_again
+
+    topics = run("tell me the topics which are included in my department", [], user_id=uid)[-1].content
+    assert topics.startswith("Course topics of Electronic and Computer Engineering (ET) this term:\n• hardware:")
+    assert credits(uid) == 0                                                   # nothing was added
+
+
+def test_general_preference_without_a_plan_gets_a_fixed_reply():
+    assert run("please do not show general education courses", [], user_id=961)[-1].content == \
+        graph.GENERAL_EXCLUDED_REPLY
+    assert run("include general courses again", [], user_id=961)[-1].content == graph.GENERAL_INCLUDED_REPLY
+
+
+def test_a_course_title_is_still_searched_by_title():
+    msgs = run("search operating systems", [call("search_courses", {"keyword": "operating systems"}, "s1")],
+               user_id=962)
+    assert msgs[-1].content.startswith("Here is what I found:\n• CS3009301 Operating Systems")
+    assert "topic" not in msgs[-1].content.splitlines()[0]

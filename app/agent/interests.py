@@ -80,3 +80,13 @@ def normalize(interests) -> list[str]:
     if ANY in out and len(out) > 1:
         out.remove(ANY)
     return out
+
+
+# 整句剛好是某個主題或同義詞（例如 "ai"、"machine learning"、"網路"）時回傳該主題
+def topic_of_phrase(text: str) -> str | None:
+    """'Artificial Intelligence' -> 'ai'; 'network' -> 'networking'; 'Calculus (I)' -> None (a course title)."""
+    t = re.sub(r"\s+", " ", (text or "").strip().lower())
+    for topic, words in SYNONYMS.items():
+        if t == topic or t in words:
+            return topic
+    return None

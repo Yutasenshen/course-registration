@@ -11,12 +11,14 @@ from pathlib import Path
 
 from google_auth_oauthlib.flow import InstalledAppFlow
 
+# OAuth 權限只要求「寄信」，不能讀取信箱
 SCOPES = ["https://www.googleapis.com/auth/gmail.send"]   # least privilege: send only
 HERE = Path(__file__).resolve().parent
 CREDENTIALS = HERE / "credentials.json"
 TOKEN = HERE / "token.json"
 
 
+# 第一次使用時執行：開瀏覽器登入 Google 授權，並把 token 存成 token.json
 def main():
     if not CREDENTIALS.exists():
         raise SystemExit(f"Missing {CREDENTIALS}. Download the Desktop app OAuth client JSON and rename it.")

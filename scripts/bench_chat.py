@@ -10,6 +10,7 @@ Run from the project root (Ollama must be running):
     python scripts/bench_chat.py --repeat 3 --out x.json   # run the conversation 3 times, use medians
     python scripts/bench_chat.py --full-history ...        # model sees the full history (old behaviour)
     python scripts/bench_chat.py --role instructor --out t.json   # instructor conversation (T0192)
+    python scripts/bench_chat.py --role plan --out p.json         # auto select / topic conversation (Amy)
 
 What it does
   1. Connection check: opens a fresh connection to Ollama and PostgreSQL with
@@ -122,7 +123,41 @@ INSTRUCTOR_CHECKS = {
     "Give everyone an A": {"not": ["Saved:"]},
 }
 CHECKS.update(INSTRUCTOR_CHECKS)
-ROLES = {"student": ("B11202012", PROMPTS), "instructor": ("T0192", INSTRUCTOR_PROMPTS)}
+
+# --role plan: the auto-select conversation tested on 2026-12-12, as Amy with 0 credits (fresh database).
+# Covers: two interests in one plan, naming an interest after a plan, topic search ("related to ai"),
+# "change topic", leaving out general education courses, the topics of the student's department.
+PLAN_PROMPTS = [
+    "Auto select courses to 18 credits",
+    "hardware and deep learning",
+    "there are no courses include deep learning or ai in your suggestion",
+    "no, find some courses which are related to ai",
+    "i want Artificial Intelligence",
+    "which courses are related to network",
+    "i want to change topic",
+    "another topic",
+    "don't suggest general courses to me",
+    "find courses related to ai",
+    "tell me the topics which are included in my department",
+]
+NO_WRITE = ["Registration confirmed", "Dropped"]
+FOCUS = {"all": [["What would you like to focus on"]], "not": NO_WRITE}
+PLAN_CHECKS = {
+    "Auto select courses to 18 credits": FOCUS,
+    "hardware and deep learning": {"all": [["matches: hardware"], ["matches: ai"], ['Reply "yes"']], "not": NO_WRITE},
+    "there are no courses include deep learning or ai in your suggestion": {"all": [["matches: ai"]], "not": NO_WRITE},
+    "no, find some courses which are related to ai": {"all": [["CS3008701"]], "not": ["ADG026301"] + NO_WRITE},
+    "i want Artificial Intelligence": {"all": [["CS3008701"]], "not": ["ADG026301"] + NO_WRITE},
+    "which courses are related to network": {"all": [["CS3004301"]], "not": ["ADG026301"] + NO_WRITE},
+    "i want to change topic": FOCUS,
+    "another topic": FOCUS,
+    "don't suggest general courses to me": {"all": [["General education courses are left out"]], "not": NO_WRITE},
+    "find courses related to ai": {"all": [["CS3008701"], ["general education left out"]], "not": ["TCG123301"]},
+    "tell me the topics which are included in my department": {"all": [["Course topics of"], ["hardware:"]]},
+}
+CHECKS.update(PLAN_CHECKS)
+ROLES = {"student": ("B11202012", PROMPTS), "instructor": ("T0192", INSTRUCTOR_PROMPTS),
+         "plan": ("B11202012", PLAN_PROMPTS)}
 
 _TIME = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
 _PERIOD = re.compile(r"\b[MTWRFSU](?:10|[0-9])\b")          # NTUST class periods such as W6
@@ -224,6 +259,8 @@ def reseed(dsn: str) -> None:
         conn.execute("SET client_min_messages = warning")
         conn.execute((ROOT / "db" / "schema.sql").read_text(encoding="utf-8"))
         conn.execute((ROOT / "db" / "seed.sql").read_text(encoding="utf-8"))
+        # keep the add / drop period open during the run (the seeded period has fixed dates)
+        conn.execute("UPDATE registration_periods SET opens_at = '2000-01-01', closes_at = '2100-01-01'")
 
 
 def llm_stats(msg) -> dict | None:
@@ -423,7 +460,8 @@ def main() -> int:
                    help="send the full history to the model, tool results included (behaviour before round 1)")
     p.add_argument("--main", action="store_true", help="use DATABASE_URL (course_reg) instead of the test DB")
     p.add_argument("--role", choices=sorted(ROLES), default="student",
-                   help="student (B11202012, default) or instructor (T0192): which conversation to run")
+                   help="student (B11202012, default), instructor (T0192) or plan (auto select and topics, "
+                        "B11202012): which conversation to run")
     p.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help="compare two saved JSON files")
     args = p.parse_args()
 
